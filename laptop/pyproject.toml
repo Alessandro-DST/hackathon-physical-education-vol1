@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Laptop side: record SO-101 demos and run trained policies with LeRobot."
 requires-python = ">=3.13,<3.14"
 dependencies = [
+    "elevenlabs>=2.80.0",
     "lerobot[feetech,dataset,viz]>=0.7",
 ]
 

@@ -63,9 +63,21 @@ upload name: (_check-parquet "data/" + name)
 sync interval="30":
     #!/usr/bin/env bash
     set -uo pipefail
-    push() { rsync -az --partial --exclude='.gitkeep' "data/" "{{ cloud }}:{{ cloud_dir }}/data/" && echo "$(date +%T) synced data/ -> {{ cloud }}"; }
-    trap 'echo "final sync..."; push; exit' INT TERM
-    while true; do push || echo "$(date +%T) sync failed, retrying"; sleep {{ interval }}; done
+    # only one sync at a time: two would fight over the same files on the cloud machine
+    if command -v flock >/dev/null; then
+        exec 9>"${XDG_RUNTIME_DIR:-/tmp}/hackathon-sync.lock"
+        flock -n 9 || { echo "another 'just sync' is already running (stopped with Ctrl-Z? run 'jobs' / 'fg' in that terminal)"; exit 1; }
+    fi
+    # images/ holds LeRobot's temporary frames, packed into the parquet files when an episode ends.
+    # Half-sent files wait in .rsync-partial/ so the cloud never sees a truncated parquet file.
+    push() {
+        rsync -a --partial-dir=.rsync-partial --info=progress2 --human-readable \
+            --exclude='.gitkeep' --exclude='images/' \
+            "data/" "{{ cloud }}:{{ cloud_dir }}/data/" \
+            && echo "$(date +%T) synced data/ -> {{ cloud }}"
+    }
+    trap 'echo; echo "final sync..."; push; exit' INT TERM
+    while true; do push || echo "$(date +%T) sync failed, retrying in {{ interval }} s"; sleep {{ interval }}; done
 
 # copy a folder from the cloud machine into outputs/pulled/: just pull outputs/train/pick_act
 pull path:
@@ -81,6 +93,10 @@ dashboard port="7860":
 rollout run task:
     uv run lerobot-rollout --strategy.type=base {{ _robot }} {{ _cams }} \
         --policy.path="{{ run }}/checkpoints/last/pretrained_model" --task={{ quote(task) }}
+
+# talk to the robot through ElevenLabs, Enter to speak: just voice [--dry-run] [--mics] (see voice.py)
+voice *args:
+    uv run python voice.py {{ args }}
 
 # Mosaico can't read MP4 videos: refuse a dataset whose images aren't stored in its parquet files
 _check-parquet dir:
