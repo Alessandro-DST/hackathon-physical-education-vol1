@@ -14,6 +14,7 @@ recipes in [`justfile`](justfile). Run every command from this `laptop/` folder.
 | `just viz <name> [episode]` | Replay a recorded episode |
 | `just upload <name>` | One-off copy of `data/<name>` to the cloud machine |
 | `just sync [seconds]` | Keep copying all of `data/` to the cloud machine while you record |
+| `just upload-video <name> [cloud_name]` | Send a finished dataset as video (~30x smaller), rebuilt as images on the cloud |
 | `just sync-skip <name>` / `just sync-resume <name>` | Leave one dataset out of `just sync` / put it back |
 | `just sync-status` | Which datasets are completely on the cloud machine (sends nothing) |
 | `just pull-model <run> [step]` | Copy only a trained policy (~200 MB) into `outputs/pulled/<run>` (use this) |
@@ -297,3 +298,26 @@ control step at 30 Hz is 33 ms. So even re-planning on every step fits.
 
 Compare them on the robot with the same 5 start positions. An offline replay can't show the difference,
 because recorded frames don't react to the arm.
+
+## 10. Faster uploads: send finished datasets as video (`just upload-video`)
+
+```bash
+just upload-video push_00             # once a dataset is finished (not while recording into it)
+just upload-video push_00 push_00_b   # same, under another name on the cloud (avoid clashes with a teammate)
+```
+
+1. **Encode:** the laptop encodes `data/<name>` as AV1 video with `convert_to_video.py` (LeRobot's encoder),
+   about 1 min per 1,500 frames.
+2. **Upload:** only the video version goes to `data_video/<name>` on the cloud machine. That's about 30x
+   smaller: `push_00` went from 472 MB to 16 MB.
+3. **Rebuild:** the cloud machine rebuilds the image dataset with `convert_to_images.py` and moves it into
+   `data/<name>` only when complete. Mosaico and `just push` need images in the parquet files.
+4. **No double upload:** the dataset is added to the `just sync` skip list, so the raw images aren't
+   uploaded as well. Restart a `just sync` started before this command existed, since it ignores the list.
+
+Measured on `push_00`: 1 min 56 s in total, against ~6.5 min for the raw upload. The rebuilt dataset is
+identical to the original (metadata, stats, tasks, actions, joint states, timestamps) except the images,
+which carry video compression at 38–42 dB PSNR (visually the same; LeRobot's public datasets are video too).
+
+It refuses to run if `data/<name>` already exists on the cloud machine. The cloud machine needs FFmpeg for
+`torchcodec` (installed with `sudo apt-get install ffmpeg`).
