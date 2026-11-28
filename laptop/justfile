@@ -189,6 +189,10 @@ rollout run task *args:
     uv run lerobot-rollout --strategy.type=base {{ _robot }} {{ _cams }} \
         --policy.path="{{ run }}/checkpoints/last/pretrained_model" --task={{ quote(task) }} {{ args }}
 
+# compare a policy with a recording: just observe outputs/pulled/stack_1_all_act stack_1 [--episodes 0,1] [--plot]
+observe run name *args:
+    uv run python observer.py "{{ run }}" "data/{{ name }}" {{ args }}
+
 # DAgger: the policy runs, you take over with the leader arm when it goes wrong; only your corrections are
 # recorded, one episode each, into data/<name> (appended if it exists). Keys: SPACE pause/resume the policy,
 # TAB start/stop a correction (while paused), ESC quit. Example:

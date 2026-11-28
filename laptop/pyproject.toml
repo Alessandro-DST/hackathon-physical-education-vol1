@@ -6,6 +6,7 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "elevenlabs>=2.80.0",
     "lerobot[feetech,dataset,viz,deepdiff-dep]>=0.7",
+    "matplotlib>=3.11.2",
 ]
 
 [tool.uv]

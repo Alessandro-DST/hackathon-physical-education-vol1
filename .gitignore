@@ -11,3 +11,6 @@ __pycache__/
 */outputs/*
 !*/outputs/.gitkeep
 wandb/
+
+# per-laptop list of datasets `just sync` leaves out (just sync-skip / sync-resume)
+laptop/.sync-exclude
