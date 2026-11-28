@@ -230,7 +230,7 @@ def annotate(bgr: np.ndarray, cubes: list[Cube]) -> np.ndarray:
 def front_camera() -> str | int:
     """The front camera from CAMERAS in .env. Never guesses: index 0 is often the laptop's own webcam."""
     cams = os.environ.get("CAMERAS", "")
-    m = re.search(r"front\s*:\s*\{[^}]*index_or_path\s*:\s*([^,}\s]+)", cams)
+    m = re.search(r"(?:front|top)\s*:\s*\{[^}]*index_or_path\s*:\s*([^,}\s]+)", cams)  # main camera: front or top
     if not m:
         raise RuntimeError("no front camera in CAMERAS (run through `just`, which loads .env)")
     value = m.group(1)

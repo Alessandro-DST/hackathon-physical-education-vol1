@@ -51,6 +51,31 @@ record name task episodes="10" *args="":
         --dataset.single_task={{ quote(task) }} --dataset.num_episodes={{ episodes }} \
         --dataset.video=false --play_sounds=false --dataset.no_stamp=true --dataset.push_to_hub=false {{ args }}
 
+# delete episodes from a recording: just delete-episodes push_02 "3,7" (the rest are renumbered from 0; a backup is kept)
+delete-episodes name episodes dir="data":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ds="{{ dir }}/{{ name }}"; tmp="outputs/.delete_{{ name }}"
+    test -f "$ds/meta/info.json" || { echo "no dataset $ds"; exit 1; }
+    count() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["total_episodes"])' "$1/meta/info.json"; }
+    before=$(count "$ds"); n=$(tr ',' '\n' <<< "{{ episodes }}" | grep -c '[0-9]')
+    # write the cleaned copy elsewhere first: the original is only touched once the copy is verified
+    rm -rf "${tmp:?}"; mkdir -p outputs
+    uv run lerobot-edit-dataset --repo_id "local/{{ name }}" --root "$ds" \
+        --new_repo_id "local/{{ name }}" --new_root "$tmp" \
+        --operation.type delete_episodes --operation.episode_indices "[{{ episodes }}]" 2>&1 | grep -iE "error|episodes:" || true
+    test -f "$tmp/meta/info.json" || { echo "failed: $ds is unchanged"; exit 1; }
+    after=$(count "$tmp")
+    [ "$after" -eq $((before - n)) ] || { echo "failed: expected $((before - n)) episodes, got $after. $ds is unchanged, the attempt is in $tmp"; exit 1; }
+    # swap: the original goes to outputs/backups (not synced, not merged), the cleaned copy takes its place
+    backup="outputs/backups/{{ name }}_$(date +%Y%m%d_%H%M%S)"
+    mkdir -p outputs/backups && mv "$ds" "$backup" && mv "$tmp" "$ds"
+    echo "{{ name }}: $before -> $after episodes (renumbered 0..$((after - 1))). The original is in $backup"
+    if [ "{{ dir }}" = data ] && ssh {{ cloud }} "test -d {{ cloud_dir }}/data/{{ name }}" 2>/dev/null; then
+        echo "The cloud copy still has the old episodes (the sync never deletes). To make it match, run:"
+        echo "  rsync -a --delete --info=progress2 data/{{ name }}/ {{ cloud }}:{{ cloud_dir }}/data/{{ name }}/"
+    fi
+
 # watch an episode of data/<name>
 viz name episode="0":
     uv run lerobot-dataset-viz --repo-id local/{{ name }} --root "data/{{ name }}" --episode-index {{ episode }}
@@ -163,6 +188,33 @@ dashboard port="7860":
 rollout run task *args:
     uv run lerobot-rollout --strategy.type=base {{ _robot }} {{ _cams }} \
         --policy.path="{{ run }}/checkpoints/last/pretrained_model" --task={{ quote(task) }} {{ args }}
+
+# DAgger: the policy runs, you take over with the leader arm when it goes wrong; only your corrections are
+# recorded, one episode each, into data/<name> (appended if it exists). Keys: SPACE pause/resume the policy,
+# TAB start/stop a correction (while paused), ESC quit. Example:
+#   just dagger outputs/pulled/pick_box_act pick_box_dagger_00 "pick the little box and place it in the big box"
+dagger run name task episodes="20" *args="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    model="{{ run }}/checkpoints/last/pretrained_model"
+    test -f "$model/config.json" || { echo "no model in $model"; exit 1; }
+    # the model may know a camera by another name (top vs front): map ours onto its
+    rename=$(python3 - "$model/config.json" {{ quote(cameras) }} <<'EOF'
+    import json, re, sys
+    want = {k.split(".")[-1] for k in json.load(open(sys.argv[1]))["input_features"] if k.startswith("observation.images.")}
+    have = set(re.findall(r"(\w+)\s*:\s*\{", sys.argv[2]))
+    pairs = {"front": "top", "top": "front"}
+    m = {f"observation.images.{c}": f"observation.images.{pairs[c]}" for c in have - want if pairs.get(c) in want - have}
+    print(json.dumps(m) if m else "")
+    EOF
+    )
+    resume=false; test -f "data/{{ name }}/meta/info.json" && resume=true
+    echo "model: $model | dataset: data/{{ name }} (resume=$resume) | cameras renamed: ${rename:-none}"
+    uv run lerobot-rollout --strategy.type=dagger {{ _robot }} {{ _teleop }} {{ _cams }} \
+        --policy.path="$model" --task={{ quote(task) }} ${rename:+--rename_map="$rename"} \
+        {{ _repo }}{{ name }} --dataset.root="data/{{ name }}" --dataset.single_task={{ quote(task) }} \
+        --dataset.num_episodes={{ episodes }} --dataset.video=false --dataset.push_to_hub=false \
+        --play_sounds=false --resume=$resume {{ args }}
 
 # describe the cubes the front camera sees, spoken with ElevenLabs: just see [--quiet] [image.png ...]
 see *args:

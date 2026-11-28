@@ -113,28 +113,39 @@ just viz pick 0           # replay episode 0
 
 ## 4. Delete recordings
 
-There's no `just` recipe for this, so use LeRobot or `rm`.
+**Don't delete files in `data/<name>/data/` by hand.** `meta/` indexes them (which file and rows hold each
+episode, totals, statistics), so a missing file breaks training, merging and `just push`.
 
 ```bash
-# delete episodes 3 and 7 (the rest get renumbered)
-uv run lerobot-edit-dataset --repo_id local/pick --root data/pick \
-    --operation.type delete_episodes --operation.episode_indices "[3, 7]"
+# delete episodes 3 and 7 (the rest are renumbered from 0)
+just delete-episodes pick "3,7"
 
-# delete the whole dataset
+# delete a whole dataset
 rm -r data/pick
 ```
 
-`just sync` never deletes anything on the cloud machine, so clean up the cloud copy by hand:
+`just delete-episodes`:
+- **Uses LeRobot's own tool:** it runs `lerobot-edit-dataset … delete_episodes` into a temporary folder.
+- **Checks before swapping:** it confirms the episode count, then swaps the result in.
+- **Keeps the original** in `outputs/backups/<name>_<date>`. That's outside `data/`, so it's neither synced nor
+  merged. Delete it once you're sure.
+- **Don't run it while recording into that dataset.**
+
+Calling `lerobot-edit-dataset` yourself without `--new_root` writes the result to LeRobot's cache
+(`~/.cache/huggingface/lerobot/`) and leaves `data/` unchanged.
+
+`just sync` never deletes anything on the cloud machine, so clean up the cloud copy by hand (the command
+also prints this when the dataset is already on the cloud):
 
 ```bash
 # after deleting episodes: make the cloud copy match exactly
-rsync -az --delete data/pick/ hackathon:hackathon-physical-education-vol1/cloud/data/pick/
+rsync -a --delete data/pick/ hackathon:hackathon-physical-education-vol1/cloud/data/pick/
 # after deleting a whole dataset
 ssh hackathon 'rm -r hackathon-physical-education-vol1/cloud/data/pick'
 ```
 
-Once a dataset has been sent to Mosaico with `just push`, local deletes don't remove it from
-Mosaico. Clean up a dataset **before** you push it.
+Episodes already merged into `*_all` or pushed to Mosaico stay there. Merge again to drop them from the merged
+dataset. Removing them from Mosaico isn't possible with the CLI. Clean a dataset **before** you push it.
 
 ## 5. Send recordings to the cloud machine
 
@@ -321,3 +332,32 @@ which carry video compression at 38–42 dB PSNR (visually the same; LeRobot's p
 
 It refuses to run if `data/<name>` already exists on the cloud machine. The cloud machine needs FFmpeg for
 `torchcodec` (installed with `sudo apt-get install ffmpeg`).
+
+## 11. DAgger: correct the policy with the leader arm (`just dagger`)
+
+The policy drives the robot. When it goes wrong, you pause it and correct it with the leader arm.
+**Only your corrections are recorded**, one episode per correction, into `data/<name>`. Run the
+command again with the same name to add more (it resumes automatically).
+
+```bash
+just dagger outputs/pulled/pick_box_act pick_box_dagger_00 "pick the little box and place it in the big box"
+# optional: number of corrections (default 20), then extra flags, e.g. a shorter time horizon:
+just dagger outputs/pulled/pick_box_act pick_box_dagger_00 "pick the little box and place it in the big box" 20 --policy.n_action_steps=30
+```
+
+| Key | When | What |
+|---|---|---|
+| `SPACE` | policy running | pause: the follower holds, the **leader is driven to the follower's pose** (keep your hands off until it stops) |
+| `TAB` | paused | start a correction: the leader goes limp, you drive the robot, frames are recorded |
+| `TAB` | correcting | stop the correction: the episode is saved, the leader holds |
+| `SPACE` | paused | give control back to the policy |
+| `ESC` | any time | quit (the dataset is finalised, the robot returns to its start pose) |
+
+- Start each correction **just before** the mistake and finish the task in the correction, so the
+  episode shows how to recover.
+- Reset the scene yourself between attempts; the policy keeps running while not paused.
+- The terminal window must have focus for the keys to work (X11).
+- Camera names are mapped automatically when the model uses `top` and your `.env` uses `front`.
+- Name the dataset `<task>_dagger_NN` (e.g. `pick_box_dagger_00`). The cloud merge then adds it to
+  `pick_box_all`, dropping DAgger's extra `intervention` column. Upload it as any other dataset
+  (`just upload-video pick_box_dagger_00` or the sync), then retrain, or fine-tune from the last checkpoint.

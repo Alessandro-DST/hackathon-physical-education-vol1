@@ -56,9 +56,9 @@ class Stage:
 
 # --- edit here -------------------------------------------------------------------------------
 STAGES = [
-    Stage("pick1", "outputs/pulled/pick1_act", "first cube pickup", 60, tower=2),
-    Stage("pick2", "outputs/pulled/pick2_act", "second cube pickup", 60, tower=3),
-    Stage("push", "outputs/pulled/push_act", "stack push", 40, tower=3),
+    Stage("pick1", "outputs/pulled/stack_1_all_act", "pick the first cube and stack it", 60, tower=2),
+    Stage("pick2", "outputs/pulled/stack_2_all_act", "pick the second cube and stack it", 60, tower=3),
+    Stage("push", "outputs/pulled/push_all_act", "push the tower forward", 40, tower=3),
 ]
 RETRIES = 2  # extra attempts per stage when the camera check fails (only with --retry)
 LEAVE_DEG = 15.0  # a joint this far from HOME (degrees) means the arm has left HOME
