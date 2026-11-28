@@ -14,6 +14,8 @@ recipes in [`justfile`](justfile). Run every command from this `laptop/` folder.
 | `just viz <name> [episode]` | Replay a recorded episode |
 | `just upload <name>` | One-off copy of `data/<name>` to the cloud machine |
 | `just sync [seconds]` | Keep copying all of `data/` to the cloud machine while you record |
+| `just sync-skip <name>` / `just sync-resume <name>` | Leave one dataset out of `just sync` / put it back |
+| `just sync-status` | Which datasets are completely on the cloud machine (sends nothing) |
 | `just pull-model <run> [step]` | Copy only a trained policy (~200 MB) into `outputs/pulled/<run>` (use this) |
 | `just pull <path>` | Copy any folder from the cloud machine. A whole training run is ~9 GB, about 2 h on the venue network |
 | `just dashboard [port]` | Show the cloud machine's training dashboard at `http://localhost:7860` |
@@ -146,6 +148,10 @@ just sync 10       # every 10 s (the interval is in seconds)
 - The wait starts after each sync finishes, so syncs never overlap.
 - A failed sync (network drop) doesn't stop it. It tries again at the next interval.
 - **Ctrl-C** does one last sync, then exits. Stop it only after `just record` has finished.
+- **Leave a dataset out:** `just sync-skip pick_box` (e.g. a test or a dataset you'll delete). The sync re-reads
+  the list on every pass, so it takes effect from the next pass without restarting. `just sync-resume pick_box`
+  puts it back. Files already uploaded stay on the cloud: delete them there by hand if needed. The list is
+  per laptop (`laptop/.sync-exclude`, not in git).
 - A progress line shows the bytes sent, the speed and the time left. Expect it to be slow: datasets are
   several GB, and the venue uplink measured about 1.2 MB/s, so 3 GB takes about 45 min. Start syncing early.
 - **Don't press Ctrl-Z** (that suspends it instead of stopping it). Only one `just sync` can run at a

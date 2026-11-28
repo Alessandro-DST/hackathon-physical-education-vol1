@@ -70,14 +70,29 @@ sync interval="30":
     fi
     # images/ holds LeRobot's temporary frames, packed into the parquet files when an episode ends.
     # Half-sent files wait in .rsync-partial/ so the cloud never sees a truncated parquet file.
+    # Datasets listed in .sync-exclude (just sync-skip NAME) are left out; the list is re-read every pass.
     push() {
+        local skip=()
+        [ -s .sync-exclude ] && skip=(--exclude-from=.sync-exclude) \
+            && echo "$(date +%T) skipping: $(tr -d / < .sync-exclude | tr '\n' ' ')"
         rsync -a --partial-dir=.rsync-partial --info=progress2 --human-readable \
-            --exclude='.gitkeep' --exclude='images/' \
+            --exclude='.gitkeep' --exclude='images/' "${skip[@]}" \
             "data/" "{{ cloud }}:{{ cloud_dir }}/data/" \
             && echo "$(date +%T) synced data/ -> {{ cloud }}"
     }
     trap 'echo; echo "final sync..."; push; exit' INT TERM
     while true; do push || echo "$(date +%T) sync failed, retrying in {{ interval }} s"; sleep {{ interval }}; done
+
+# stop syncing one dataset from the next pass on (files already uploaded stay on the cloud): just sync-skip pick_box
+sync-skip name:
+    @test -d "data/{{ name }}" || echo "note: there is no data/{{ name }} (yet)"
+    @grep -qxF "/{{ name }}/" .sync-exclude 2>/dev/null || echo "/{{ name }}/" >> .sync-exclude
+    @echo "data/{{ name }} is skipped from the next sync pass. Skipped now: $(tr -d / < .sync-exclude | tr '\n' ' ')"
+
+# sync a skipped dataset again: just sync-resume pick_box
+sync-resume name:
+    @if [ -f .sync-exclude ]; then grep -vxF "/{{ name }}/" .sync-exclude > .sync-exclude.tmp || true; mv .sync-exclude.tmp .sync-exclude; fi
+    @echo "data/{{ name }} is synced again from the next pass. Skipped now: $(tr -d / < .sync-exclude 2>/dev/null | tr '\n' ' ')"
 
 # which datasets are completely on the cloud machine: compares laptop and cloud, sends nothing
 sync-status:
@@ -92,7 +107,9 @@ sync-status:
         # what rsync would still send (dry run): file sizes and names, directories left out
         todo=$(rsync -an --out-format='%l %n' --exclude='.gitkeep' --exclude='images/' \
             "data/$name/" "{{ cloud }}:{{ cloud_dir }}/data/$name/" | grep -v '/$' || true)
-        if [ -z "$todo" ]; then
+        if grep -qxF "/$name/" .sync-exclude 2>/dev/null; then
+            status="⏸ skipped by the sync (just sync-resume $name)"
+        elif [ -z "$todo" ]; then
             status="✓ complete"
         else
             files=$(wc -l <<< "$todo"); mb=$(awk '{s += $1} END {printf "%.0f", s / 1e6}' <<< "$todo")
