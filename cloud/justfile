@@ -62,6 +62,10 @@ train name policy="act" steps="20000" *args="":
         # --dataset.root="outputs/{{ name }}" \
         # --dataset.streaming=true \
         
+# list Mosaico sequences whose name contains TEXT (or matches a * pattern): just find stack [--groups] [-m team=revived]
+find text *args:
+    ./find_sequences.py {{ quote(text) }} {{ args }}
+
 # serve the trackio dashboard of `just train` runs on port 7860 (view it from the laptop with `just dashboard`)
 dashboard:
     uv run trackio show --project {{ _project }}
