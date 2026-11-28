@@ -2,12 +2,12 @@
 
     just see                 # look through the front camera, print and speak the description
     just see --quiet         # print only (no ElevenLabs credits)
-    just see photo.png ...   # describe saved images instead (no camera needed)
+    just see photo.png ...   # describe saved images instead (no camera needed), also spoken
 
 Each run saves outputs/scene.png with the detected cubes boxed, to check what it saw.
 voice.py uses describe_live() when you say "what do you see?".
 
-Tuned for the hackathon cubes (orange, green, blue, black) on a white table. The arm is orange too,
+Tuned for the hackathon cubes (orange, green, blue, dark purple) on a white table. The arm is orange too,
 so anything touching the big orange arm region is ignored. If lighting changes and cubes are
 missed, adjust COLOURS below and look at outputs/scene.png.
 """
@@ -30,9 +30,11 @@ HERE = Path(__file__).resolve().parent
 COLOURS = {
     "orange": [((3, 120, 80), (22, 255, 255))],
     "red": [((0, 120, 80), (2, 255, 255)), ((170, 120, 80), (179, 255, 255))],
-    "green": [((40, 70, 30), (90, 255, 220))],
-    "blue": [((95, 110, 40), (130, 255, 255))],
-    "black": [((0, 0, 0), (179, 140, 65))],  # dark AND dull: dark blue/green and the arm's servos are saturated
+    "green": [((40, 70, 30), (90, 255, 220))],  # real green faces stay >= ~39; darker "green" is a shaded blue face
+    "blue": [((90, 110, 18), (130, 255, 255))],  # measured down to H 92 and brightness 28 in dim light
+    # the purple cube is so dark on camera that its hue is unreliable: detect it as "dark AND dull" instead.
+    # Dark blue/green and the arm's black servos are dark too, but strongly saturated, so they don't match.
+    "purple": [((0, 0, 0), (179, 140, 65))],
 }
 MIN_AREA, MAX_AREA = 300, 9000  # a cube is roughly 40-80 px wide; a cube half-hidden in a tower is a strip
 ARM_MIN_AREA = 12000  # orange blobs bigger than this are the arm, not a cube
@@ -78,6 +80,12 @@ def arm_mask(hsv: np.ndarray) -> np.ndarray:
     return arm
 
 
+def normalise(bgr: np.ndarray) -> np.ndarray:
+    """Scale to 640 px wide: the size thresholds above are tuned for the camera's 640x480 frames."""
+    h, w = bgr.shape[:2]
+    return bgr if w == 640 else cv2.resize(bgr, (640, round(h * 640 / w)), interpolation=cv2.INTER_LINEAR)
+
+
 def detect(bgr: np.ndarray) -> list[Cube]:
     hsv = cv2.cvtColor(cv2.GaussianBlur(bgr, (5, 5), 0), cv2.COLOR_BGR2HSV)
     arm = arm_mask(hsv)
@@ -101,7 +109,36 @@ def detect(bgr: np.ndarray) -> list[Cube]:
             if colour == "orange" and orange_nearby(orange, c, x, y, w, h) > ORANGE_NEARBY_MAX:
                 continue  # the orange cube stands alone; arm pieces have more orange around them
             cubes.append(Cube(colour, x, y, w, h))
-    return dedupe(cubes)
+    return merge_faces(dedupe(cubes))
+
+
+def merge_faces(cubes: list[Cube]) -> list[Cube]:
+    """In dim light a cube's lit top face and its shaded front face can read as two blobs: a short coloured
+    one with a dark ("purple") one right under it. Together they are one cube tall, so merge them.
+    Real towers are not affected: the top cube shows its full height, and a short middle cube has a cube on it."""
+    if len(cubes) < 2:
+        return cubes
+    full = max(c.h for c in cubes)
+    out = list(cubes)
+    def covered(c: Cube) -> bool:  # another cube sits right on top of c (c is then the middle of a tower)
+        return any(o is not c and abs(o.cx - c.cx) < 0.5 * max(o.w, c.w) and -0.5 * c.h <= c.y - o.bottom <= 12
+                   and o.y < c.y for o in cubes)
+
+    for top in cubes:
+        if top.colour == "purple" or top.h >= 0.6 * full or covered(top):
+            continue
+        for face in cubes:
+            if face is top or face.colour != "purple" or face not in out or top not in out:
+                continue
+            aligned = abs(top.cx - face.cx) < 0.35 * max(top.w, face.w)
+            touching = -0.5 * face.h <= face.y - top.bottom <= 6
+            one_cube = face.bottom - top.y <= 1.3 * full
+            if aligned and touching and one_cube:
+                x0, y0 = min(top.x, face.x), top.y
+                x1, y1 = max(top.x + top.w, face.x + face.w), max(top.bottom, face.bottom)
+                out.remove(face)
+                out[out.index(top)] = Cube(top.colour, x0, y0, x1 - x0, y1 - y0)
+    return out
 
 
 def orange_nearby(orange: np.ndarray, contour: np.ndarray, x: int, y: int, w: int, h: int, pad: int = 30) -> int:
@@ -114,14 +151,14 @@ def orange_nearby(orange: np.ndarray, contour: np.ndarray, x: int, y: int, w: in
 
 
 def dedupe(cubes: list[Cube]) -> list[Cube]:
-    """One cube can match two colours (e.g. dark blue as black): keep the real colour."""
+    """One cube can match two colours (e.g. dark blue also matching purple): keep the clearer colour."""
     def overlap(a: Cube, b: Cube) -> float:
         ix = max(0, min(a.x + a.w, b.x + b.w) - max(a.x, b.x))
         iy = max(0, min(a.y + a.h, b.y + b.h) - max(a.y, b.y))
         return ix * iy / (a.w * a.h)  # share of a covered by b
 
     keep: list[Cube] = []
-    for c in sorted(cubes, key=lambda c: c.colour == "black"):  # colours before black
+    for c in sorted(cubes, key=lambda c: c.colour == "purple"):  # vivid colours before dark purple
         if all(overlap(c, k) < 0.6 for k in keep):  # drop c only if another colour covers most of it
             keep.append(c)
     return keep
@@ -170,7 +207,7 @@ def describe(cubes: list[Cube], width: int = 640, height: int = 480) -> str:
     parts = [f"I can see {number[n] if n < len(number) else n} cube{'s' if n != 1 else ''}."]
     for t in towers:
         if len(t) > 1:
-            names = " on ".join(c.colour for c in reversed(t))  # top first: "blue on orange on black"
+            names = " on ".join(c.colour for c in reversed(t))  # top first: "blue on orange on purple"
             parts.append(f"There is a tower of {len(t)}, {names}, {where(t[0], width, height)}.")
     single = [t[0] for t in towers if len(t) == 1]
     if single:
@@ -224,6 +261,7 @@ def grab_frame(camera: str | int | None = None, warmup: int = 15) -> np.ndarray:
 
 
 def describe_image(bgr: np.ndarray, save: Path | None = HERE / "outputs" / "scene.png") -> str:
+    bgr = normalise(bgr)
     cubes = detect(bgr)
     if save:
         save.parent.mkdir(parents=True, exist_ok=True)
@@ -238,6 +276,17 @@ def describe_live() -> str:
         return f"Sorry, I can't see right now: {e}."
 
 
+def speak(text: str) -> None:
+    """Say the description with ElevenLabs (prints a note if no key is set)."""
+    key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    if not key:
+        print("(not spoken: ELEVENLABS_API_KEY is not set; run through `just`, which loads .env)")
+        return
+    from voice import DEFAULT_VOICE, Voice
+
+    Voice(key, os.environ.get("ELEVENLABS_VOICE_ID", "").strip() or DEFAULT_VOICE, "default", None).say(text)
+
+
 def main() -> None:
     quiet = "--quiet" in sys.argv
     images = [a for a in sys.argv[1:] if a != "--quiet"]
@@ -248,16 +297,15 @@ def main() -> None:
                 print(f"{path}: can't read the image")
                 continue
             out = HERE / "outputs" / f"scene_{Path(path).stem}.png"
-            print(f"{path}: {describe_image(bgr, out)}   (boxes: {out.relative_to(HERE)})")
+            text = describe_image(bgr, out)
+            print(f"{path}: {text}   (boxes: {out.relative_to(HERE)})")
+            if not quiet:
+                speak(text)
         return
     text = describe_live()
     print(text if text.startswith("Sorry") else f"{text}   (boxes: outputs/scene.png)")
-    key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
-    if key and not quiet and not text.startswith("Sorry"):
-        from voice import Voice
-
-        Voice(key, os.environ.get("ELEVENLABS_VOICE_ID", "").strip() or "JBFqnCBsd6RMkjVDRZzb",
-              "default", None).say(text)
+    if not quiet and not text.startswith("Sorry"):
+        speak(text)
 
 
 if __name__ == "__main__":

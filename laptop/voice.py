@@ -1,17 +1,17 @@
 """Talk to the robot with ElevenLabs.
 
-Press Enter and say a command (or type it and press Enter). The robot answers out loud and runs
-the trained policy that matches the command, using `just rollout`.
+Press Enter and say a command (or type it and press Enter), in English or Italian. The robot answers out
+loud and runs the matching stage(s) with the orchestrator (`just run-all`, see orchestrate.py), announcing
+each stage as it starts.
 
     just voice              # needs ELEVENLABS_API_KEY in .env (without it, replies are only printed)
-    just voice --dry-run    # don't move the robot: pretend for a few seconds instead
+    just voice --dry-run    # don't move the robot: pretend instead
     just voice --mics       # list the microphones, then set VOICE_MIC in .env
 
-Edit COMMANDS below to point each command at your trained policies (folders made with `just pull`).
-ACT policies ignore the task sentence, so a voice command picks *which* policy runs: one per command.
+Which policy each stage uses is set in STAGES in orchestrate.py; the voice commands are in COMMANDS below.
 
-Ctrl-C stops the running policy and quits. Keep it (or the arm's power) as the emergency stop:
-a spoken "stop" takes about a second to be understood.
+Ctrl-C stops the robot (it goes back to HOME) and quits. Keep it, or the arm's power, as the emergency
+stop: a spoken "stop" takes about a second to be understood.
 """
 
 from __future__ import annotations
@@ -26,49 +26,41 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
 
 @dataclass
-class Step:
-    policy: str  # folder pulled with `just pull`, e.g. outputs/pulled/stack_all_act
-    task: str  # task sentence given to the policy (ACT ignores it; language policies use it)
-    say: str  # what the robot says when the step starts
-    seconds: float  # stop the policy after this long
-
-
-@dataclass
 class Command:
     name: str
     keywords: tuple[str, ...]  # words that trigger it; the command with the most matching words wins
-    steps: list[Step] = field(default_factory=list)
+    stages: str  # stages for `just run-all --stages ...`, e.g. "pick1" ("" = all of them, in order)
+    say: str = ""  # optional line before starting (each stage is also announced, see STAGE_LINES)
 
 
 # --- edit here -------------------------------------------------------------------------------
 TASK_DESCRIPTION = "My task is to stack the cubes into a tower, then push the tower one centimetre forward."
 
+# Ties go to the command listed first: "push the tower" -> push, but "stack the cubes and push the
+# tower" scores 2 for everything. Avoid number words ("one", "1"): "push it 1 cm" would pick a stage.
 COMMANDS = [
-    # one policy per stage (roadmap phase 4), if you train them
-    Command("stack", ("stack", "pile", "build"), [
-        Step("outputs/pulled/stack_act", "stack the cubes", "Stacking the cubes.", 60),
-    ]),
-    Command("push", ("push",), [
-        Step("outputs/pulled/push_act", "push the tower forward", "Pushing the tower forward.", 30),
-    ]),
-    # the whole task with the combined policy (roadmap phase 1). Listed last so that
-    # "push the tower" picks "push", but "stack the cubes and push the tower" picks this one.
-    Command("all", ("everything", "whole", "all", "stack", "push"), [
-        Step("outputs/pulled/stack_all_act", "stack the cubes and push the tower",
-             "Stacking the cubes and pushing the tower.", 90),
-    ]),
+    Command("first cube", ("first", "primo"), "pick1"),
+    Command("second cube", ("second", "secondo"), "pick2"),
+    Command("push", ("push", "spingi", "spingere"), "push"),
+    Command("everything", ("everything", "whole", "all", "stack", "push", "tutto", "impila", "spingi"), "",
+            "Let's build the tower."),
 ]
-STOP_WORDS = ("stop", "halt", "freeze", "enough", "wait")
-SCENE_WORDS = ("see", "scene", "look", "table", "cubes")  # "what do you see?" -> describe the camera view
-DESCRIBE_WORDS = ("describe", "what", "doing", "explain", "task", "status")
-QUIT_WORDS = ("quit", "exit", "goodbye", "bye")
+STAGE_LINES = {  # said when the orchestrator starts a stage
+    "pick1": "Picking up the first cube.",
+    "pick2": "Now the second cube.",
+    "push": "Now pushing the tower forward.",
+}
+STOP_WORDS = ("stop", "halt", "freeze", "enough", "wait", "ferma", "fermati", "basta", "alt")
+SCENE_WORDS = ("see", "scene", "look", "table", "cubes", "vedi", "guarda", "tavolo", "cubi")
+DESCRIBE_WORDS = ("describe", "what", "doing", "explain", "task", "status", "descrivi", "cosa", "stai", "compito")
+QUIT_WORDS = ("quit", "exit", "goodbye", "bye", "esci", "arrivederci")
 # -----------------------------------------------------------------------------------------------
 
 TTS_MODEL = "eleven_multilingual_v2"
@@ -78,7 +70,7 @@ RATE = 22050  # text-to-speech sample rate, played as raw 16-bit PCM by aplay (n
 
 
 def words(text: str) -> list[str]:
-    return re.findall(r"[a-z']+", text.lower())
+    return re.findall(r"[^\W\d_]+", text.lower())
 
 
 def brief(e: Exception) -> str:
@@ -148,7 +140,7 @@ class Voice:
 
 
 class Runner:
-    """Runs the steps of one command in the background with `just rollout`."""
+    """Runs a command's stages in the background with the orchestrator (`just run-all`)."""
 
     def __init__(self, voice: Voice, dry_run: bool):
         self.voice, self.dry_run = voice, dry_run
@@ -162,57 +154,80 @@ class Runner:
         return self.thread is not None and self.thread.is_alive()
 
     def start(self, cmd: Command) -> None:
+        from orchestrate import STAGES
+
         if self.busy():
             self.voice.say("I'm already working. Say stop first.")
             return
-        missing = [s.policy for s in cmd.steps if not (HERE / s.policy / "checkpoints" / "last").exists()]
+        by_name = {s.name: s for s in STAGES}
+        stages = cmd.stages.split(",") if cmd.stages else list(by_name)
+        unknown = [s for s in stages if s not in by_name]
+        if unknown:
+            print(f"   COMMANDS refers to stages {unknown} that are not in STAGES in orchestrate.py")
+            return
+        missing = [by_name[s].policy for s in stages
+                   if not (HERE / by_name[s].policy / "checkpoints" / "last" / "pretrained_model").exists()]
         if missing and not self.dry_run:
             self.voice.say(f"I don't have a trained policy for {cmd.name} yet.")
-            print(f"   missing: {', '.join(missing)} (bring one back with `just pull`, or edit COMMANDS in voice.py)")
+            print(f"   missing: {', '.join(missing)} (bring them back with `just pull-model`)")
             return
+        limit = sum(by_name[s].max_seconds + 15 for s in stages) + 30  # + moves home, checks, loading
         self.stopping.clear()
-        self.thread = threading.Thread(target=self._run, args=(cmd,), daemon=True)
+        self.thread = threading.Thread(target=self._run, args=(cmd, stages, limit), daemon=True)
         self.thread.start()
 
-    def _run(self, cmd: Command) -> None:
-        for i, step in enumerate(cmd.steps, 1):
-            if self.stopping.is_set():
-                break
-            self.status = f"step {i} of {len(cmd.steps)}: {step.say.rstrip('.').lower()}"
-            self.voice.say(step.say)
-            if self.dry_run:
-                print(f"   [dry run] would run: just rollout {step.policy} {step.task!r} for {step.seconds:.0f} s")
-                args, limit = ["sleep", "5"], 5.0
-            else:
-                args, limit = ["just", "rollout", step.policy, step.task], step.seconds
-                print(f"   running {step.policy} for up to {limit:.0f} s (output in {self.log.relative_to(HERE)})")
-            started = time.monotonic()
-            with open(self.log, "a") as log:
-                # own process group, so we can stop the policy with Ctrl-C semantics (SIGINT) cleanly
-                self.proc = subprocess.Popen(args, cwd=HERE, stdin=subprocess.DEVNULL, stdout=log,
-                                             stderr=subprocess.STDOUT, start_new_session=True)
-                while self.proc.poll() is None:
-                    if self.stopping.is_set() or time.monotonic() - started > limit:
-                        self._interrupt()
-                        break
-                    time.sleep(0.1)
-            code = self.proc.wait()
-            self.proc = None
-            if code not in (0, -signal.SIGINT, 130) and not self.stopping.is_set() \
-                    and time.monotonic() - started < limit:
-                self.status = "idle"
-                self.voice.say("Something went wrong. Check the rollout log.")
-                return
+    def _run(self, cmd: Command, stages: list[str], limit: float) -> None:
+        real = ["just", "run-all"] + (["--stages", cmd.stages] if cmd.stages else [])
+        if self.dry_run:  # pretend: print the stage lines the orchestrator would print
+            print(f"   [dry run] would run: {' '.join(real)} (stopped after {limit:.0f} s at most)")
+            fake = "; ".join(f"echo '  ▶ {s} (attempt 1)'; sleep 2; echo '  {s} ended: dry run'" for s in stages)
+            args = ["bash", "-c", fake + "; echo '■ all stages done'"]
+        else:
+            args = real
+            print(f"   running {' '.join(real)} (output in {self.log.relative_to(HERE)})")
+        if cmd.say:
+            self.voice.say(cmd.say)
+        started = time.monotonic()
+        # own process group, so it can be stopped like Ctrl-C (SIGINT): the robot goes back to HOME
+        self.proc = proc = subprocess.Popen(args, cwd=HERE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                            stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
+
+        def watchdog() -> None:
+            while proc.poll() is None:
+                if self.stopping.is_set() or time.monotonic() - started > limit:
+                    self._interrupt()
+                    return
+                time.sleep(0.1)
+
+        threading.Thread(target=watchdog, daemon=True).start()
+        with open(self.log, "a") as log:
+            for line in proc.stdout:  # announce what the orchestrator is doing
+                log.write(line)
+                log.flush()
+                if m := re.search(r"▶ (\w+)", line):
+                    self.status = f"the {m.group(1)} stage"
+                    self.voice.say(STAGE_LINES.get(m.group(1), f"Starting {m.group(1)}."))
+                elif "✗ camera" in line:
+                    self.voice.say("Hmm, that doesn't look right.")
+                elif "giving up" in line:
+                    self.voice.say("I couldn't do it, sorry.")
+        code = proc.wait()
+        self.proc = None
         self.status = "idle"
-        self.voice.say("Stopped." if self.stopping.is_set() else "Done.")
+        if self.stopping.is_set():
+            self.voice.say("Stopped.")
+        elif code == 0:
+            self.voice.say("Done.")
+        else:
+            self.voice.say("Something went wrong. Check the log.")
 
     def _interrupt(self) -> None:
         proc = self.proc
         if not proc or proc.poll() is not None:
             return
-        os.killpg(proc.pid, signal.SIGINT)  # LeRobot disconnects the arm cleanly on Ctrl-C
+        os.killpg(proc.pid, signal.SIGINT)  # the orchestrator moves the arm back to HOME, then releases it
         try:
-            proc.wait(timeout=10)
+            proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
 
@@ -220,7 +235,7 @@ class Runner:
         self.stopping.set()
         self._interrupt()
         if self.thread:
-            self.thread.join(timeout=15)
+            self.thread.join(timeout=20)
 
 
 def pick_command(text: str) -> Command | None:
@@ -267,7 +282,7 @@ def main() -> None:
                     runner.stop()
                 else:
                     voice.say("I'm not doing anything.")
-            elif said & set(SCENE_WORDS) and not said & {"stack", "push", "build", "pile"}:
+            elif said & set(SCENE_WORDS) and not any(said & set(c.keywords) for c in COMMANDS):
                 if runner.busy():
                     voice.say("I can't look right now: the policy is using the camera.")
                 else:

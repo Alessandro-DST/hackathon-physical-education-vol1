@@ -79,6 +79,28 @@ sync interval="30":
     trap 'echo; echo "final sync..."; push; exit' INT TERM
     while true; do push || echo "$(date +%T) sync failed, retrying in {{ interval }} s"; sleep {{ interval }}; done
 
+# which datasets are completely on the cloud machine: compares laptop and cloud, sends nothing
+sync-status:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    remote=$(ssh {{ cloud }} "cd {{ cloud_dir }}/data 2>/dev/null && for d in */; do printf '%s ' \"\${d%/}\"; python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"total_episodes\"])' \"\$d/meta/info.json\" 2>/dev/null || echo -; done")
+    printf "%-18s %-22s %s\n" DATASET "EPISODES laptop/cloud" STATUS
+    for d in data/*/; do
+        name=$(basename "$d")
+        here=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["total_episodes"])' "$d/meta/info.json" 2>/dev/null || echo -)
+        there=$(awk -v n="$name" '$1 == n {print $2}' <<< "$remote"); there=${there:--}
+        # what rsync would still send (dry run): file sizes and names, directories left out
+        todo=$(rsync -an --out-format='%l %n' --exclude='.gitkeep' --exclude='images/' \
+            "data/$name/" "{{ cloud }}:{{ cloud_dir }}/data/$name/" | grep -v '/$' || true)
+        if [ -z "$todo" ]; then
+            status="✓ complete"
+        else
+            files=$(wc -l <<< "$todo"); mb=$(awk '{s += $1} END {printf "%.0f", s / 1e6}' <<< "$todo")
+            status="⏳ $files files still to send ($mb MB)"
+        fi
+        printf "%-18s %-22s %s\n" "$name" "$here / $there" "$status"
+    done
+
 # copy a folder from the cloud machine into outputs/pulled/: just pull outputs/train/pick_act
 pull path:
     mkdir -p outputs/pulled
@@ -96,14 +118,18 @@ dashboard port="7860":
     @echo "Dashboard: http://localhost:{{ port }}"
     ssh -t -L {{ port }}:127.0.0.1:7860 {{ cloud }} 'bash -lc "cd {{ cloud_dir }} && just dashboard"'
 
-# run a trained policy on the arm: just rollout outputs/pulled/pick_act "Pick up the red cube"
-rollout run task:
+# run a trained policy on the arm: just rollout outputs/pulled/pick_act "Pick up the red cube" [--policy.n_action_steps=25]
+rollout run task *args:
     uv run lerobot-rollout --strategy.type=base {{ _robot }} {{ _cams }} \
-        --policy.path="{{ run }}/checkpoints/last/pretrained_model" --task={{ quote(task) }}
+        --policy.path="{{ run }}/checkpoints/last/pretrained_model" --task={{ quote(task) }} {{ args }}
 
 # describe the cubes the front camera sees, spoken with ElevenLabs: just see [--quiet] [image.png ...]
 see *args:
     uv run python scene.py {{ args }}
+
+# run pick1 -> pick2 -> push as one motion (see orchestrate.py): just run-all [--replay pick] [--policy DIR]
+run-all *args:
+    uv run python orchestrate.py {{ args }}
 
 # talk to the robot through ElevenLabs, Enter to speak: just voice [--dry-run] [--mics] (see voice.py)
 voice *args:

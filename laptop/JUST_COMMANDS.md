@@ -18,6 +18,7 @@ recipes in [`justfile`](justfile). Run every command from this `laptop/` folder.
 | `just pull <path>` | Copy any folder from the cloud machine. A whole training run is ~9 GB, about 2 h on the venue network |
 | `just dashboard [port]` | Show the cloud machine's training dashboard at `http://localhost:7860` |
 | `just rollout <run> "<task>"` | Let a trained policy drive the follower |
+| `just run-all [--retry]` | Run pick1 → pick2 → push as one motion with the three stage policies (see section 8) |
 | `just voice [--dry-run]` | Give spoken commands to the robot through ElevenLabs (see section 7) |
 | `just see [--quiet]` | Describe the cubes the front camera sees, spoken through ElevenLabs (see section 7) |
 
@@ -181,21 +182,26 @@ just voice              # for real
 Press **Enter** and speak for 4 s, or type a command and press Enter. The robot answers out loud
 (ElevenLabs text-to-speech) and runs the policy that matches the command:
 
-| Say | Runs |
+| Say (English or Italian) | Does |
 |---|---|
-| "stack the cubes" | `outputs/pulled/stack_act` |
-| "push the tower" | `outputs/pulled/push_act` |
-| "stack the cubes and push the tower" / "do everything" | `outputs/pulled/stack_all_act` |
-| "stop" | stops the running policy |
-| "what do you see?" / "look at the table" | describes the cubes the front camera sees (not while a policy runs) |
-| "what are you doing?" / "describe the task" | says the task, or the current step |
-| "quit" | stops everything and exits |
+| "pick up the first cube" / "prendi il primo cubo" | `just run-all --stages pick1` |
+| "now the second cube" / "il secondo cubo" | `just run-all --stages pick2` |
+| "push the tower" / "spingi la torre" | `just run-all --stages push` |
+| "stack the cubes and push the tower" / "do everything" / "impila tutto" | `just run-all`: all three stages as one motion |
+| "stop" / "fermati" / "basta" | stops the robot (it goes back to HOME) |
+| "what do you see?" / "cosa vedi?" | describes the cubes the front camera sees (not while the robot moves) |
+| "what are you doing?" / "descrivi il compito" | says the task, or the current stage |
+| "quit" / "esci" | stops everything and exits |
+
+While it works, the robot announces each stage as it starts ("Picking up the first cube… Now the second
+cube… Now pushing the tower forward") and says "Done" or "Stopped" at the end. Which policy each stage
+uses is set in `STAGES` in [`orchestrate.py`](orchestrate.py); the words are in `COMMANDS` in [`voice.py`](voice.py).
 
 - **Setup:** put `ELEVENLABS_API_KEY` in `.env`. Without it, replies are only printed and you must type commands.
   `ELEVENLABS_VOICE_ID` and `VOICE_LANGUAGE` (e.g. `en`, `it`) are optional.
-- **Policies:** edit `COMMANDS` at the top of [`voice.py`](voice.py) to change which policy each command runs,
-  how long it may run, and what the robot says. A command whose policy isn't pulled yet answers
-  "I don't have a trained policy for … yet".
+- **Policies:** a command whose stage policies aren't pulled yet (`just pull-model pick1_act` etc.) answers
+  "I don't have a trained policy for … yet". Replies are in English. For Italian replies, edit the lines
+  in `voice.py`: the voice model is multilingual.
 - **Robot output:** the robot's own output goes to `outputs/voice_rollout.log`.
 - **Cached phrases:** each phrase is generated once and cached in `outputs/voice_cache/`, so repeated replies cost no credits.
 - **Emergency stop: Ctrl-C** (or the arm's power). A spoken "stop" takes about a second to be understood.
@@ -206,10 +212,10 @@ Press **Enter** and speak for 4 s, or type a command and press Enter. The robot 
 ```bash
 just see --quiet          # print what the front camera sees (no credits)
 just see                  # and say it out loud
-just see photo.png        # describe a saved image instead
+just see photo.png        # describe a saved image instead, and say it (add --quiet to only print)
 ```
 
-Plain colour detection, no AI model: it finds the orange, green, blue and black cubes on the white table
+Plain colour detection, no AI model: it finds the orange, green, blue and purple cubes on the white table
 and says where they are and which are stacked. Each run saves `outputs/scene.png` with the detected cubes boxed.
 
 - **Reliable:** cubes lying apart, and a complete tower, when the arm isn't in the way.
@@ -219,3 +225,69 @@ and says where they are and which are stacked. Each run saves `outputs/scene.png
   and check `outputs/scene.png`.
 - It uses only the `front` camera from `CAMERAS` in `.env`, never the laptop's own webcam, and it can't
   look while a policy or a recording is using the camera.
+
+## 8. The whole task as one motion (`just run-all`)
+
+Runs the three stage policies one after another: **pick1 → pick2 → push**. One process connects the arm once
+and keeps all three policies loaded, so the arm stays powered between stages. Three `just rollout` runs in a
+row would cut the motor torque at every reconnect.
+
+```bash
+just pull-model pick1_act; just pull-model pick2_act; just pull-model push_act   # the three stage policies
+just run-all                     # start with the arm at HOME
+just run-all --stages pick2,push # only some stages
+just run-all --retry             # redo a stage when the camera check fails (see below)
+```
+
+**HOME is the pose the arm is in when you start.** Every recorded episode must start *and end* at the same
+HOME, gripper open, still for about 1 s. That's how the orchestrator knows a stage is finished.
+
+For each stage:
+1. **Run:** the policy is reset and runs at 30 Hz.
+2. **Done:** the arm has left HOME, come back within 10° and stayed still for 1 s. Or the stage's time limit
+   (`max_seconds` in `STAGES`) runs out.
+3. **Back to HOME:** a 2 s scripted move returns the arm exactly to HOME.
+4. **Camera check:** the front camera checks the result: a 2-cube tower after pick1, 3 after pick2. By default a
+   failed check is only reported. `--retry` redoes the stage, but only use it once you trust the check: a false
+   "failed" makes the robot redo a stage that already worked.
+
+**Ctrl-C once:** stop, go back to HOME, release the arm. **Twice:** release immediately.
+
+Policy folders, task sentences and time limits are in `STAGES` at the top of [`orchestrate.py`](orchestrate.py).
+
+**Test without the arm:** replay a recorded episode through a policy:
+
+```bash
+just run-all --replay pick --episode 3 --policy outputs/pulled/stack_all_act --stages pick1
+```
+
+It prints how far the policy's actions are from what you recorded, per joint. A few degrees means the
+pipeline is right; tens of degrees means something is wired wrong.
+
+## 9. Time horizons (no retraining needed)
+
+ACT predicts `chunk_size` = 100 steps ahead (3.3 s at 30 Hz, fixed by training). It then executes
+`n_action_steps` of them "blind" before looking at the cameras again. By default that's all 100, so the arm
+can react up to 3.3 s late if the box moves or a grasp slips. Two settings change this at run time:
+
+```bash
+# re-plan every 25 steps (0.8 s): more reactive, almost free
+just rollout outputs/pulled/pick_box_act "pick box" --policy.n_action_steps=25
+just run-all --n-action-steps 25
+
+# temporal ensembling: re-plan every step and blend the overlapping predictions (smoothest, most reactive)
+just rollout outputs/pulled/pick_box_act "pick box" --policy.n_action_steps=1 --policy.temporal_ensemble_coeff=0.01
+just run-all --ensemble
+```
+
+Measured on the laptop's RTX 4060: one inference takes about 15 ms (worst 28 ms), and the budget per
+control step at 30 Hz is 33 ms. So even re-planning on every step fits.
+
+| Setting | Reaction time | Cost | Try it when |
+|---|---|---|---|
+| default (100) | up to 3.3 s | lowest | it already works well |
+| `n_action_steps=25` | up to 0.8 s | ~15 ms every 25 steps | the arm reacts late or misses a moved object |
+| ensembling (`coeff 0.01`) | every step | ~15 ms every step | motion is jerky or hesitant at chunk changes |
+
+Compare them on the robot with the same 5 start positions. An offline replay can't show the difference,
+because recorded frames don't react to the arm.
