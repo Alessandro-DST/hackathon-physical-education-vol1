@@ -66,6 +66,7 @@ COMMANDS = [
     ]),
 ]
 STOP_WORDS = ("stop", "halt", "freeze", "enough", "wait")
+SCENE_WORDS = ("see", "scene", "look", "table", "cubes")  # "what do you see?" -> describe the camera view
 DESCRIBE_WORDS = ("describe", "what", "doing", "explain", "task", "status")
 QUIT_WORDS = ("quit", "exit", "goodbye", "bye")
 # -----------------------------------------------------------------------------------------------
@@ -249,7 +250,7 @@ def main() -> None:
     )
     runner = Runner(voice, args.dry_run)
     names = ", ".join(c.name for c in COMMANDS)
-    print(f"Commands: {names}, stop, describe, quit." + ("  [DRY RUN: the robot won't move]" if args.dry_run else ""))
+    print(f"Commands: {names}, stop, what do you see, describe, quit." + ("  [DRY RUN: the robot won't move]" if args.dry_run else ""))
     voice.say("Hello! I'm ready. Tell me what to do.")
 
     try:
@@ -266,6 +267,13 @@ def main() -> None:
                     runner.stop()
                 else:
                     voice.say("I'm not doing anything.")
+            elif said & set(SCENE_WORDS) and not said & {"stack", "push", "build", "pile"}:
+                if runner.busy():
+                    voice.say("I can't look right now: the policy is using the camera.")
+                else:
+                    from scene import describe_live
+
+                    voice.say(describe_live())
             elif (cmd := pick_command(text)) is not None:
                 runner.start(cmd)
             elif said & set(DESCRIBE_WORDS):

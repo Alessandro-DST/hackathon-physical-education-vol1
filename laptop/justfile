@@ -84,6 +84,13 @@ pull path:
     mkdir -p outputs/pulled
     rsync -az --progress "{{ cloud }}:{{ cloud_dir }}/{{ path }}" outputs/pulled/
 
+# copy only a trained policy (~200 MB, not every 600 MB checkpoint): just pull-model stack_all_act [010000]
+pull-model run step="last":
+    mkdir -p "outputs/pulled/{{ run }}{{ if step == "last" { "" } else { "_" + step } }}/checkpoints/last"
+    rsync -az --copy-links --info=progress2 --human-readable \
+        "{{ cloud }}:{{ cloud_dir }}/outputs/train/{{ run }}/checkpoints/{{ step }}/pretrained_model" \
+        "outputs/pulled/{{ run }}{{ if step == "last" { "" } else { "_" + step } }}/checkpoints/last/"
+
 # show the cloud machine's training dashboard at http://localhost:<port> (Ctrl-C to stop)
 dashboard port="7860":
     @echo "Dashboard: http://localhost:{{ port }}"
@@ -93,6 +100,10 @@ dashboard port="7860":
 rollout run task:
     uv run lerobot-rollout --strategy.type=base {{ _robot }} {{ _cams }} \
         --policy.path="{{ run }}/checkpoints/last/pretrained_model" --task={{ quote(task) }}
+
+# describe the cubes the front camera sees, spoken with ElevenLabs: just see [--quiet] [image.png ...]
+see *args:
+    uv run python scene.py {{ args }}
 
 # talk to the robot through ElevenLabs, Enter to speak: just voice [--dry-run] [--mics] (see voice.py)
 voice *args:

@@ -74,7 +74,7 @@ just train stack_all act 30000
 On the laptop:
 
 ```bash
-just pull outputs/train/stack_all_act
+just pull-model stack_all_act      # only the policy (~200 MB, about 3 min)
 just rollout outputs/pulled/stack_all_act "stack the cubes and push"
 ```
 

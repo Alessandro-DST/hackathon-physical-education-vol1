@@ -14,10 +14,12 @@ recipes in [`justfile`](justfile). Run every command from this `laptop/` folder.
 | `just viz <name> [episode]` | Replay a recorded episode |
 | `just upload <name>` | One-off copy of `data/<name>` to the cloud machine |
 | `just sync [seconds]` | Keep copying all of `data/` to the cloud machine while you record |
-| `just pull <path>` | Copy a trained policy from the cloud machine into `outputs/pulled/` |
+| `just pull-model <run> [step]` | Copy only a trained policy (~200 MB) into `outputs/pulled/<run>` (use this) |
+| `just pull <path>` | Copy any folder from the cloud machine. A whole training run is ~9 GB, about 2 h on the venue network |
 | `just dashboard [port]` | Show the cloud machine's training dashboard at `http://localhost:7860` |
 | `just rollout <run> "<task>"` | Let a trained policy drive the follower |
 | `just voice [--dry-run]` | Give spoken commands to the robot through ElevenLabs (see section 7) |
+| `just see [--quiet]` | Describe the cubes the front camera sees, spoken through ElevenLabs (see section 7) |
 
 ## 1. One-time setup
 
@@ -164,7 +166,7 @@ Then, on the cloud machine (`ssh hackathon`, `cd hackathon-physical-education-vo
 
 ```bash
 just dashboard                              # optional: watch training at http://localhost:7860
-just pull outputs/train/pick_act            # copies it to outputs/pulled/pick_act
+just pull-model pick_act                    # only the policy (~200 MB, ~3 min) -> outputs/pulled/pick_act
 just rollout outputs/pulled/pick_act "Pick up the red cube"   # Ctrl-C to stop
 ```
 
@@ -185,6 +187,7 @@ Press **Enter** and speak for 4 s, or type a command and press Enter. The robot 
 | "push the tower" | `outputs/pulled/push_act` |
 | "stack the cubes and push the tower" / "do everything" | `outputs/pulled/stack_all_act` |
 | "stop" | stops the running policy |
+| "what do you see?" / "look at the table" | describes the cubes the front camera sees (not while a policy runs) |
 | "what are you doing?" / "describe the task" | says the task, or the current step |
 | "quit" | stops everything and exits |
 
@@ -197,3 +200,22 @@ Press **Enter** and speak for 4 s, or type a command and press Enter. The robot 
 - **Cached phrases:** each phrase is generated once and cached in `outputs/voice_cache/`, so repeated replies cost no credits.
 - **Emergency stop: Ctrl-C** (or the arm's power). A spoken "stop" takes about a second to be understood.
 - Linux only for now: it uses `arecord` and `aplay`.
+
+### Describing the scene
+
+```bash
+just see --quiet          # print what the front camera sees (no credits)
+just see                  # and say it out loud
+just see photo.png        # describe a saved image instead
+```
+
+Plain colour detection, no AI model: it finds the orange, green, blue and black cubes on the white table
+and says where they are and which are stacked. Each run saves `outputs/scene.png` with the detected cubes boxed.
+
+- **Reliable:** cubes lying apart, and a complete tower, when the arm isn't in the way.
+- **Less reliable:** half-built towers seen at an angle, and anything the arm covers (hidden cubes are
+  simply not mentioned).
+- **If lighting changes and cubes are missed:** adjust `COLOURS` at the top of [`scene.py`](scene.py)
+  and check `outputs/scene.png`.
+- It uses only the `front` camera from `CAMERAS` in `.env`, never the laptop's own webcam, and it can't
+  look while a policy or a recording is using the camera.
