@@ -59,6 +59,14 @@ viz name episode="0":
 upload name: (_check-parquet "data/" + name)
     rsync -az --progress "data/{{ name }}" "{{ cloud }}:{{ cloud_dir }}/data/"
 
+# keep data/ copied to the cloud machine every <interval> s while you record (Ctrl-C to stop)
+sync interval="30":
+    #!/usr/bin/env bash
+    set -uo pipefail
+    push() { rsync -az --partial --exclude='.gitkeep' "data/" "{{ cloud }}:{{ cloud_dir }}/data/" && echo "$(date +%T) synced data/ -> {{ cloud }}"; }
+    trap 'echo "final sync..."; push; exit' INT TERM
+    while true; do push || echo "$(date +%T) sync failed, retrying"; sleep {{ interval }}; done
+
 # copy a folder from the cloud machine into outputs/pulled/: just pull outputs/train/pick_act
 pull path:
     mkdir -p outputs/pulled

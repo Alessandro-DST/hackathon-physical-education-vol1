@@ -118,7 +118,12 @@ just upload pick
 ```
 
 This copies `data/pick` to the cloud machine (set up the repo there first, see
-[step 1 on the cloud machine](#1-set-up-the-repo-1)). Continue on the cloud machine with
+[step 1 on the cloud machine](#1-set-up-the-repo-1)).
+
+**Keep syncing while you record.** Datasets get big, so start uploading early. In a second
+terminal, run `just sync` (or `just sync 10` for a 10 s interval). It copies the whole `data/`
+folder to the cloud machine every 30 s and never deletes anything there. Stop it with `Ctrl+C`
+after `just record` has finished: it does one last sync before exiting. Continue on the cloud machine with
 [On the cloud machine](#on-the-cloud-machine), then come back here once a training run is done.
 
 ### 6. Bring back a trained policy and run it
