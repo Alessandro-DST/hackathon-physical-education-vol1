@@ -212,8 +212,8 @@ dagger run name task episodes="20" *args="":
     echo "model: $model | dataset: data/{{ name }} (resume=$resume) | cameras renamed: ${rename:-none}"
     uv run lerobot-rollout --strategy.type=dagger {{ _robot }} {{ _teleop }} {{ _cams }} \
         --policy.path="$model" --task={{ quote(task) }} ${rename:+--rename_map="$rename"} \
-        {{ _repo }}{{ name }} --dataset.root="data/{{ name }}" --dataset.single_task={{ quote(task) }} \
-        --dataset.num_episodes={{ episodes }} --dataset.video=false --dataset.push_to_hub=false \
+        {{ _repo }}rollout_{{ name }} --dataset.root="data/{{ name }}" --dataset.single_task={{ quote(task) }} \
+        --dataset.num_episodes={{ episodes }} --dataset.video=false --dataset.push_to_hub=false --dataset.no_stamp=true \
         --play_sounds=false --resume=$resume {{ args }}
 
 # describe the cubes the front camera sees, spoken with ElevenLabs: just see [--quiet] [image.png ...]
