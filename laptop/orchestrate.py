@@ -5,6 +5,7 @@
     just run-all --replay pick --policy outputs/pulled/stack_all_act   # ...with one policy for every stage
     just run-all --n-action-steps 25               # re-plan every 25 steps (0.8 s) instead of every 100
     just run-all --ensemble                        # re-plan every step and blend (temporal ensembling)
+    just run-all --stage pick2=outputs/pulled/stack_2_all_chunk50_act   # swap one stage's policy (repeatable)
 
 One process connects the arm and cameras once and keeps all three policies in memory, so the arm stays
 powered between stages. (Running `just rollout` three times would cut the motor torque at every
@@ -43,6 +44,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 FPS = 30
+CAMERA_ALIASES = {"front": "top", "top": "front"}  # recordings/.env and models may name the front camera either way
 
 
 @dataclass
@@ -209,16 +211,25 @@ class Orchestrator:
 
         self.robot, self.policies, self.replay = robot, policies, replay
         _, self.action_proc, self.obs_proc = make_default_processors()
-        self.features = hw_to_dataset_features(robot.observation_features, "observation")
         self.joints = [k for k, v in robot.observation_features.items() if v is float]
         self.action_keys = list(robot.action_features)
         self.cameras = [k for k, v in robot.observation_features.items() if isinstance(v, tuple)]
+        # a camera the policies know by its other name (front <-> top) is renamed before it reaches them
+        wanted_all = {k.split(".")[-1] for p in policies.values() for k in p.config.input_features
+                      if k.startswith("observation.images.")}
+        self.alias = {c: CAMERA_ALIASES[c] for c in self.cameras
+                      if c not in wanted_all and CAMERA_ALIASES.get(c) in wanted_all}
+        if self.alias:
+            log("cameras renamed for the policies: " + ", ".join(f"{a} → {b}" for a, b in self.alias.items()))
+        self.features = hw_to_dataset_features(
+            {self.alias.get(k, k): v for k, v in robot.observation_features.items()}, "observation")
+        policy_cams = [self.alias.get(c, c) for c in self.cameras]
         for name, p in policies.items():
             n = p.config.output_features["action"].shape[0]
             if n != len(self.action_keys):
                 raise SystemExit(f"{name}: the policy outputs {n} actions, the arm has {len(self.action_keys)}")
             wanted = {k.split(".")[-1] for k in p.config.input_features if k.startswith("observation.images.")}
-            if not wanted <= set(self.cameras):
+            if not wanted <= set(policy_cams):
                 raise SystemExit(f"{name}: the policy wants cameras {sorted(wanted)}, CAMERAS has {self.cameras}")
         self.stop = False
         self.home: np.ndarray | None = None
@@ -249,7 +260,8 @@ class Orchestrator:
         while not self.stop:
             t0 = time.perf_counter()
             obs = self.robot.get_observation()
-            frame = build_dataset_frame(self.features, self.obs_proc(obs), prefix=OBS_STR)
+            renamed = {self.alias.get(k, k): v for k, v in obs.items()}
+            frame = build_dataset_frame(self.features, self.obs_proc(renamed), prefix=OBS_STR)
             out = policy.act(frame, stage.task, self.robot.robot_type).squeeze(0).cpu().numpy()
             self.send({k: float(out[i]) for i, k in enumerate(self.action_keys)}, obs)
             step += 1
@@ -288,8 +300,9 @@ class Orchestrator:
         """Tallest tower the front camera sees (0 if it can't tell)."""
         from scene import detect, normalise, stacks
 
-        cam = "front" if "front" in self.cameras else (self.cameras[0] if self.cameras else None)
+        cam = next((c for c in ("top", "front") if c in self.cameras), None)
         if cam is None:
+            log(f"  no 'top' or 'front' camera in {self.cameras}: can't check the tower")
             return 0
         rgb = self.robot.get_observation()[cam]
         cubes = detect(normalise(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)))
@@ -329,6 +342,8 @@ def main() -> None:
     ap.add_argument("--replay", metavar="DATASET", help="test offline on a recorded episode of data/DATASET")
     ap.add_argument("--episode", type=int, default=0, help="episode to replay (default 0)")
     ap.add_argument("--policy", help="use this one policy folder for every stage (e.g. while testing)")
+    ap.add_argument("--stage", action="append", default=[], metavar="NAME=PATH",
+                    help="use another policy folder for one stage, e.g. pick2=outputs/pulled/stack_2_pool_act")
     ap.add_argument("--stages", default=",".join(s.name for s in STAGES),
                     help="which stages to run, in order (default: all)")
     ap.add_argument("--no-check", action="store_true", help="skip the camera check between stages")
@@ -344,20 +359,27 @@ def main() -> None:
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     by_name = {s.name: s for s in STAGES}
+    override = {}
+    for item in args.stage:
+        name, sep, path = item.partition("=")
+        if not sep or name not in by_name:
+            raise SystemExit(f"--stage {item!r}: use NAME=PATH with NAME one of {list(by_name)}")
+        override[name] = path
     stages = []
     for name in args.stages.split(","):
         if name not in by_name:
             raise SystemExit(f"unknown stage {name!r}; STAGES has {list(by_name)}")
         s = by_name[name]
-        stages.append(Stage(s.name, args.policy or s.policy, s.task, s.max_seconds, s.tower))
+        stages.append(Stage(s.name, override.get(name) or args.policy or s.policy, s.task, s.max_seconds, s.tower))
 
     log(f"loading {len(stages)} policies on {device}...")
     policies = {s.name: StagePolicy(HERE / s.policy, device, args.n_action_steps, args.ensemble, args.amp)
                 for s in stages}
-    p0 = next(iter(policies.values())).config
-    log(f"time horizons: predicts {p0.chunk_size} steps ({p0.chunk_size / FPS:.1f} s), re-plans every "
-        f"{p0.n_action_steps} step(s)" + (f", temporal ensembling {p0.temporal_ensemble_coeff}" if p0.temporal_ensemble_coeff else "")
-        + (", mixed precision" if args.amp else ""))
+    for s in stages:
+        c = policies[s.name].config
+        log(f"  {s.name:6s} {s.policy}: predicts {c.chunk_size} steps ({c.chunk_size / FPS:.1f} s), re-plans every "
+            f"{c.n_action_steps} step(s)" + (f", temporal ensembling {c.temporal_ensemble_coeff}" if c.temporal_ensemble_coeff else "")
+            + (", mixed precision" if args.amp else ""))
 
     robot = ReplayRobot(args.replay, args.episode) if args.replay else real_robot()
     orch = Orchestrator(robot, policies, replay=bool(args.replay))
