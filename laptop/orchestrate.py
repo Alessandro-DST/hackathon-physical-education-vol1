@@ -61,9 +61,9 @@ class Stage:
 
 # --- edit here -------------------------------------------------------------------------------
 STAGES = [
-    Stage("pick1", "outputs/pulled/stack_1_all_act", "pick the first cube and stack it", 60, tower=2),
-    Stage("pick2", "outputs/pulled/stack_2_all_act", "pick the second cube and stack it", 60, tower=3),
-    Stage("push", "outputs/pulled/push_all_act", "push the tower forward", 40, tower=3,
+    Stage("pick1", "outputs/pulled/stack_1_dagger2_act", "pick the first cube and stack it", 60, tower=2),
+    Stage("pick2", "outputs/pulled/stack_2_dagger2_act", "pick the second cube and stack it", 60, tower=3),
+    Stage("push", "outputs/pulled/push_dagger2_act", "push the tower forward", 40, tower=3,
           returns_home=False),  # push recordings end with the arm forward, not at HOME
 ]
 RETRIES = 2  # extra attempts per stage when the camera check fails (only with --retry)
@@ -73,6 +73,24 @@ SETTLE_S = 1.0  # ...and it has to stay there this long
 STILL_DEG = 1.0  # for stages that don't return home: no joint moves more than this in SETTLE_S = still
 HOME_MOVE_S = 2.0  # duration of the scripted move back to HOME
 # -----------------------------------------------------------------------------------------------
+
+
+DISPLAY = False  # set by --display: also show cameras, joints and actions in Rerun
+LIVE: Path | None = None  # set by --live DIR: camera frames written there ~5 times a second (demo page)
+LIVE_EVERY = 6  # control steps between two written frames (30 fps / 6 = 5 fps)
+
+
+def write_live(obs: dict, cameras: list[str]) -> None:
+    """Save the latest frame of each camera as DIR/<camera>.jpg (atomically, for a page that polls them)."""
+    for cam in cameras:
+        img = obs.get(cam)
+        if img is None:
+            continue
+        ok, jpg = cv2.imencode(".jpg", cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 70])
+        if ok:
+            tmp = LIVE / f".{cam}.jpg.tmp"
+            tmp.write_bytes(jpg.tobytes())
+            tmp.replace(LIVE / f"{cam}.jpg")
 
 
 def log(msg: str) -> None:
@@ -292,7 +310,14 @@ class Orchestrator:
             t_inf = time.perf_counter()
             out = policy.act(frame, stage.task, self.robot.robot_type).squeeze(0).cpu().numpy()
             self.infer_ms.append((time.perf_counter() - t_inf) * 1000)
-            self.send({k: float(out[i]) for i, k in enumerate(self.action_keys)}, obs)
+            action = {k: float(out[i]) for i, k in enumerate(self.action_keys)}
+            self.send(action, obs)
+            if LIVE and step % LIVE_EVERY == 0:
+                write_live(obs, self.cameras)
+            if DISPLAY:
+                from lerobot.utils.visualization_utils import log_visualization_data
+
+                log_visualization_data("rerun", observation=obs, action=action)  # as lerobot-record --display_data
             step += 1
             seconds = step / FPS  # counted in control steps, so replays run faster than real time
 
@@ -409,6 +434,10 @@ def main(all_stages: list[Stage] | None = None, description: str | None = None) 
     ap.add_argument("--n-action-steps", type=int, metavar="N",
                     help="re-plan every N steps instead of the trained value (e.g. 25 = every 0.8 s)")
     ap.add_argument("--amp", action="store_true", help="mixed precision on the GPU: ~1/3 faster inference")
+    ap.add_argument("--live", type=Path, metavar="DIR",
+                    help="write the camera frames to DIR/<camera>.jpg about 5 times a second (for `just demo`)")
+    ap.add_argument("--display", action="store_true",
+                    help="show the camera views, joints, actions and stage log live in Rerun")
     ap.add_argument("--ensemble", type=float, nargs="?", const=0.01, metavar="COEFF",
                     help="temporal ensembling: re-plan every step and blend predictions (default coeff 0.01)")
     args = ap.parse_args()
@@ -447,6 +476,16 @@ def main(all_stages: list[Stage] | None = None, description: str | None = None) 
         robot = ReplayRobot(recs)
     else:
         robot = real_robot()
+    if args.live:
+        global LIVE
+        LIVE = args.live if args.live.is_absolute() else HERE / args.live
+        LIVE.mkdir(parents=True, exist_ok=True)
+    if args.display:
+        from lerobot.utils.visualization_utils import init_visualization
+
+        global DISPLAY
+        init_visualization("rerun", session_name="orchestrator")  # opens the Rerun viewer
+        DISPLAY = True
     orch = Orchestrator(robot, policies, replay=bool(args.replay))
 
     def on_sigint(*_):

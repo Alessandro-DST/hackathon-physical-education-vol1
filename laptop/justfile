@@ -181,8 +181,8 @@ pull-model run step="last":
 
 # show the cloud machine's training dashboard at http://localhost:<port> (Ctrl-C to stop)
 dashboard port="7860":
-    @echo "Dashboard: http://localhost:{{ port }}"
-    ssh -t -L {{ port }}:127.0.0.1:7860 {{ cloud }} 'bash -lc "cd {{ cloud_dir }} && just dashboard"'
+    @echo "Dashboard: http://localhost:{{ port }}/ (if ssh says the port is in use, close the other tunnel or run: just dashboard 7870)"
+    ssh -t -o ExitOnForwardFailure=yes -L {{ port }}:127.0.0.1:7860 {{ cloud }} 'bash -lc "cd {{ cloud_dir }} && just dashboard 7860"'
 
 # run a trained policy on the arm: just rollout outputs/pulled/pick_act "Pick up the red cube" [--policy.n_action_steps=25]
 rollout run task *args:
@@ -232,9 +232,15 @@ run-all *args:
 run-task3 *args:
     uv run python orchestrate_task3.py {{ args }}
 
-# talk to the robot through ElevenLabs, Enter to speak: just voice [--dry-run] [--mics] (see voice.py)
+# talk to the robot through ElevenLabs, Enter to speak (stacking and task 3, music during task 3): just voice [--dry-run] [--mics] [--listen 2] [--check] [--extra "..."] (see voice.py)
+[positional-arguments]
 voice *args:
-    uv run python voice.py {{ args }}
+    uv run python voice.py "$@"
+
+# the robot behind a web page (tasks, STOP, Missed!, Talk, mood, live cameras): just demo [--dry-run] [--extra "..."], then open http://localhost:8000
+[positional-arguments]
+demo *args:
+    uv run python demo_web.py "$@"
 
 # Mosaico can't read MP4 videos: refuse a dataset whose images aren't stored in its parquet files
 _check-parquet dir:

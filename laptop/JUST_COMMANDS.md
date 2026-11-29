@@ -23,7 +23,8 @@ recipes in [`justfile`](justfile). Run every command from this `laptop/` folder.
 | `just rollout <run> "<task>"` | Let a trained policy drive the follower |
 | `just run-all [--retry]` | Run pick1 → pick2 → push as one motion with the three stage policies (see section 8) |
 | `just run-task3` | Task 3: put box → santa → lighthouse in the box as one motion (see section 12) |
-| `just voice [--dry-run]` | Give spoken commands to the robot through ElevenLabs (see section 7) |
+| `just voice [--dry-run]` | Give spoken commands to the robot through ElevenLabs, Christmas music during the pick stages (see section 7) |
+| `just demo [--dry-run]` | The same robot behind a web page at http://localhost:8000: tasks, STOP, Missed!, Talk, live cameras (see section 7 and `ELEVENLABS.md`) |
 | `just see [--quiet]` | Describe the cubes the front camera sees, spoken through ElevenLabs (see section 7) |
 
 ## 1. One-time setup
@@ -192,10 +193,17 @@ just rollout outputs/pulled/pick_act "Pick up the red cube"   # Ctrl-C to stop
 
 ## 7. Voice commands (ElevenLabs)
 
+Full guide, including the demo page and setting it up on another PC: [ELEVENLABS.md](ELEVENLABS.md).
+Demo page: `just demo` (or `just demo --dry-run`), then open http://localhost:8000.
+
 ```bash
 just voice --mics       # list microphones, then set VOICE_MIC in .env (e.g. your headset)
-just voice --dry-run    # try it without moving the robot
-just voice              # for real
+just voice --dry-run    # try it without moving the robot (add --dry-miss to hear the angry voice)
+just voice              # for real (one command at a time; `just teleop` must work first)
+just voice --listen 2   # record 2 s after Enter instead of 4: a spoken "stop" is understood sooner
+just voice --check      # keep the camera check of run-all (off by default: all cubes look alike to it)
+just voice --extra "--stage santa=outputs/pulled/pick_santa_dagger_act_005000"   # more orchestrator options
+just voice --extra "--replay pick_santa_00:4"   # real orchestrator on a recording, the arm is not used
 ```
 
 Press **Enter** and speak for 4 s, or type a command and press Enter. The robot answers out loud
@@ -203,28 +211,49 @@ Press **Enter** and speak for 4 s, or type a command and press Enter. The robot 
 
 | Say (English or Italian) | Does |
 |---|---|
-| "pick up the first cube" / "prendi il primo cubo" | `just run-all --stages pick1` |
-| "now the second cube" / "il secondo cubo" | `just run-all --stages pick2` |
-| "push the tower" / "spingi la torre" | `just run-all --stages push` |
-| "stack the cubes and push the tower" / "do everything" / "impila tutto" | `just run-all`: all three stages as one motion |
-| "stop" / "fermati" / "basta" | stops the robot (it goes back to HOME) |
+| "pick up the first cube" / "prendi il primo cubo" | `just run-all --stages pick1 --no-check` |
+| "now the second cube" / "il secondo cubo" | `just run-all --stages pick2 --no-check` |
+| "push the tower" / "spingi la torre" | `just run-all --stages push --no-check` |
+| "stack the cubes and push the tower" / "do everything" / "impila tutto" | `just run-all --no-check`: all three stages as one motion |
+| "the little box" / "la scatola" | `just run-task3 --stages box` |
+| "santa" / "babbo natale" / "christmas" | `just run-task3 --stages santa` |
+| "the lighthouse" / "il faro" | `just run-task3 --stages lighthouse` |
+| "all objects" / "every object" / "tutti gli oggetti" | `just run-task3`: box, santa, lighthouse as one motion |
+| "stop" / "fermati" / "basta" | stops the robot (it goes back to HOME) and the music |
+| "oops" / "missed" / "sbagliato" | the angry voice, by hand (a backup for demos) |
 | "what do you see?" / "cosa vedi?" | describes the cubes the front camera sees (not while the robot moves) |
 | "what are you doing?" / "descrivi il compito" | says the task, or the current stage |
 | "quit" / "esci" | stops everything and exits |
 
-While it works, the robot announces each stage as it starts ("Picking up the first cube… Now the second
-cube… Now pushing the tower forward") and says "Done" or "Stopped" at the end. Which policy each stage
-uses is set in `STAGES` in [`orchestrate.py`](orchestrate.py); the words are in `COMMANDS` in [`voice.py`](voice.py).
+While it works, the robot announces each stage as it starts and says "Done" or "Stopped" at the end. Which
+policy each stage uses is set in `STAGES` in [`orchestrate.py`](orchestrate.py) and
+[`orchestrate_task3.py`](orchestrate_task3.py) (or per run with `--extra "--stage NAME=PATH"`; a `--stage` for
+the other orchestrator's stages is left out automatically). The words are in `COMMANDS` in [`voice.py`](voice.py):
+the command with the most matching words wins, ties go to the one listed first. Avoid number words.
 
-- **Setup:** put `ELEVENLABS_API_KEY` in `.env`. Without it, replies are only printed and you must type commands.
-  `ELEVENLABS_VOICE_ID` and `VOICE_LANGUAGE` (e.g. `en`, `it`) are optional.
-- **Policies:** a command whose stage policies aren't pulled yet (`just pull-model pick1_act` etc.) answers
-  "I don't have a trained policy for … yet". Replies are in English. For Italian replies, edit the lines
-  in `voice.py`: the voice model is multilingual.
+- **Christmas music during task 3:** every `run-task3` command plays Christmas music from its first stage to the
+  end of the run (it keeps going across stages, loops after `SONG_SECONDS` = 30 s, stops at the end or on
+  "stop"). The first time, the song is composed with ElevenLabs Music (`music_v1`, takes a while; the robot
+  starts anyway and the music joins in when ready). If it prints `music generation failed` (e.g. the plan
+  has no Music access) the robot carries on without music. Prompt and volume: `SONGS`, `SONG_SECONDS`,
+  `SONG_VOLUME` in `voice.py` (a new prompt composes a new song; don't name songs or artists: ElevenLabs Music refuses those prompts).
+  Stacking commands have no music; to add some, add a line to `SONGS` keyed by `"orchestrate"`.
+- **Angry voice:** when a stage ends on its time limit (the policy got stuck) the robot says one of
+  `MISS_LINES`; when a run fails (non-zero exit you didn't ask for, or "giving up" with `--extra --retry`) one
+  of `GIVE_UP_LINES`. With `--check` also when the camera check fails. Lines with tags like `[angry]`,
+  `[frustrated]`, `[annoyed]`, `[sighs]`, `[groans]` are spoken by `eleven_v3`, the others by
+  `eleven_multilingual_v2`.
+- **Setup:** put `ELEVENLABS_API_KEY` in `.env` (Text to Speech, Speech to Text and Music access). Without it,
+  replies are only printed and you must type commands. `ELEVENLABS_VOICE_ID` and `VOICE_LANGUAGE`
+  (e.g. `en`, `it`, empty = auto) are optional.
+- **Policies:** a command whose stage policies aren't fully pulled yet (`model.safetensors` missing) answers
+  "I don't have a trained policy for … yet". Replies are in English.
 - **Robot output:** the robot's own output goes to `outputs/voice_rollout.log`.
-- **Cached phrases:** each phrase is generated once and cached in `outputs/voice_cache/`, so repeated replies cost no credits.
-- **Emergency stop: Ctrl-C** (or the arm's power). A spoken "stop" takes about a second to be understood.
-- Linux only for now: it uses `arecord` and `aplay`.
+- **Credits & cache:** each phrase and the song are generated once and cached in `outputs/voice_cache/`.
+  Only new phrases, the first composition of a song and each speech-to-text transcription cost credits.
+- **Emergency stop: Ctrl-C** (or the arm's power). A spoken "stop" takes about 5 s (4 s recording +
+  transcription); typing `stop` + Enter is faster.
+- Linux only for now: it uses `arecord` and `aplay` (the song is decoded with PyAV, installed with LeRobot).
 
 ### Describing the scene
 
@@ -256,6 +285,7 @@ just pull-model pick1_act; just pull-model pick2_act; just pull-model push_act  
 just run-all                     # start with the arm at HOME
 just run-all --stages pick2,push # only some stages
 just run-all --retry             # redo a stage when the camera check fails (see below)
+just run-all --display           # also show both cameras, joints, actions and stage log live in Rerun
 ```
 
 **HOME is the pose the arm is in when you start.** Every recorded episode must start *and end* at the same
@@ -378,6 +408,7 @@ just run-task3                                    # box -> santa -> lighthouse, 
 just run-task3 --stages santa,lighthouse          # only some objects, in this order
 just run-task3 --stage lighthouse=outputs/pulled/pick_lighthouse_all_act   # another policy for one stage (repeatable)
 just run-task3 --n-action-steps 25                # or --ensemble, as in section 9
+just run-task3 --display                          # live camera views in Rerun, as in section 8
 ```
 
 Each stage ends when the arm has left HOME, come back within 10° and stayed there 1 s, or at its time limit

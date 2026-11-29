@@ -9,7 +9,7 @@ Get one with `just pull-model <run> [step]`. **Local** = on this laptop (✓) or
   - Models trained before the night had no held-out episodes, so they have no eval loss.
 - All overnight models share these settings: batch 8, lr 1e-5, image augmentation, seed 1000, camera `top` + `wrist`.
 
-## Overnight, 28→29 Nov (current)
+## Overnight, 28→29 Nov (base models)
 
 | Folder | Local | Stage / task | Data (episodes) | Chunk | Steps | Eval loss | Notes |
 |---|---|---|---|---|---|---|---|
@@ -42,6 +42,36 @@ Task texts:
 - Santa: "pick santa claus and place it in the box"
 - lighthouse: "pick the lighthouse and place it in the box"
 
+## DAgger round 2, 29 Nov (current defaults)
+
+These are the models `just run-all`, `just run-task3`, `just voice` and `just demo` use by default.
+Each run fine-tunes the round-1 model on `data_v3/<stage>_all`: recordings plus both rounds of corrections. Stacking/push ran 2.5k steps, task 3 ran 2k.
+
+| Folder | Local | Stage | Data (episodes) | Starts from | Steps | Eval loss | Notes |
+|---|---|---|---|---|---|---|---|
+| `stack_1_dagger2_act` | ✓ | pick1 | stack_1_all v3 (70) | `stack_1_dagger_act` (10k) | 2.5k | .264 (round 1: .318) | robot: testing |
+| `stack_2_dagger2_act` | ✓ | pick2 | stack_2_all v3 (80) | `stack_2_dagger_act` (10k) | 2.5k | .309 (.303 at 1.25k; round 1: .404) | robot: testing |
+| `push_dagger2_act` | ✓ | push | push_all v3 (65) | `push_dagger_act_005000` | 2.5k | .210 at 1.25k (round 1: .236) | robot: testing; round-1 5k already worked |
+| `pick_box_dagger2_act` | ✓ | box | pick_box_all v3 (70) | `pick_box_dagger_act_005000` | 2k | .335 (round 1: .418) | robot: testing |
+| `pick_santa_dagger2_act` | ✓ | santa | pick_santa_all v3 (80) | `pick_santa_dagger_act_005000` | 2k | .336 (round 1: .421) | robot: testing |
+| `pick_lighthouse_dagger2_act` | ✓ | lighthouse | pick_lighthouse_all v3 (90) | `pick_lighthouse_dagger_act_005000` | 2k | .373 (1k: .383; round 1: .427) | robot: testing |
+
+Task-3 round 1 (`pick_box_dagger_act_005000`, `pick_santa_dagger_act_005000`, `pick_lighthouse_dagger_act_005000`, ✓ local) were fine-tuned from `pick_*_all_act` (lighthouse from its 20k checkpoint), stopped at 5k to free the GPU for stacking.
+
+## DAgger round 1, 29 Nov (fine-tuned from the overnight models)
+
+Each run starts from the model used in its DAgger session and trains 10k steps on `data_v2/<stage>_all`: the original recordings plus 15 corrections each.
+Eval loss is on different held-out episodes than the overnight runs, so the two can't be compared directly.
+
+| Folder | Local | Stage | Data (episodes) | Starts from | Steps | Eval loss (2.5k / 5k / 7.5k, or as noted) | Notes |
+|---|---|---|---|---|---|---|---|
+| `stack_1_dagger_act_005000` | ✓ | pick1 | stack_1_all v2 (55 = 40 + 15 corrections) | `stack_1_all_act` | 5k ckpt | .333 / .311 / .308 | Robot: still biased; second DAgger round (`stack_1_dagger_01`) |
+| `stack_2_dagger_act_005000` | ✓ | pick2 | stack_2_all v2 (65 = 50 + 15) | `stack_2_all_act` | 5k ckpt | .396 / .391 / .399 | Robot: still biased; second DAgger round (`stack_2_dagger_01`) |
+| `push_dagger_act_005000` | ✓ | push | push_all v2 (55 = 40 + 15) | `push_all_act` | 5k ckpt | .223 / .234 / .229 | **Robot: works well. Current push model.** |
+| `stack_1_dagger_act` | ✓ | pick1 | stack_1_all v2 (55) | `stack_1_all_act` | 10k | 10k: .318 (best .308 at 7.5k) | to test vs 5k |
+| `stack_2_dagger_act` | ✓ | pick2 | stack_2_all v2 (65) | `stack_2_all_act` | 10k | 10k: .404 (best .391 at 5k) | to test vs 5k |
+| `push_dagger_act` | ✓ | push | push_all v2 (55) | `push_all_act` | 10k | 10k: .236 | 5k already works; optional comparison |
+
 ## Before the night, 28 Nov (older, kept for comparison)
 
 | Folder | Local | Task | Data | Chunk | Steps | Notes |
@@ -60,4 +90,6 @@ Task texts:
 | `stack_1_pool_act` | ? | | 0 stacked | Same failure: picks, hovers over the next cube, never releases. |
 | `pick_box_all_act` | ? | | 0 | Over-corrects to the left. |
 | `pick_santa_all_act` | ? | | 0 | Over-corrects to the left. |
+| `push_dagger_act_005000` | 25 | | works well | After DAgger round 1. |
+| `stack_1_dagger_act_005000` / `stack_2_dagger_act_005000` | 25 | | biased | Need more corrections: DAgger round 2. |
 | | | | | |

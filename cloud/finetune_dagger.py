@@ -40,6 +40,21 @@ GROUPS = {  # (output run, start from this trained run, its checkpoint, merged d
         ("pick_lighthouse_dagger_act", "pick_lighthouse_all_act", "020000", "pick_lighthouse_all"),
     ],
 }
+GROUPS["round2"] = [  # second DAgger round: data_v3 = recordings + both rounds of corrections
+    ("stack_1_dagger2_act", "stack_1_dagger_act", "last", "stack_1_all"),
+    ("stack_2_dagger2_act", "stack_2_dagger_act", "last", "stack_2_all"),
+    ("push_dagger2_act", "push_dagger_act", "005000", "push_all"),
+]
+GROUPS["task3_round2"] = [  # second DAgger round on the 5k task-3 models (the ones corrected)
+    ("pick_box_dagger2_act", "pick_box_dagger_act", "005000", "pick_box_all"),
+    ("pick_santa_dagger2_act", "pick_santa_dagger_act", "005000", "pick_santa_all"),
+    ("pick_lighthouse_dagger2_act", "pick_lighthouse_dagger_act", "005000", "pick_lighthouse_all"),
+]
+# per-group overrides: data folder, steps, eval/save frequency
+SETTINGS = {
+    "round2": {"data": "data_v3", "steps": 2_500, "eval_steps": 1_250, "save_freq": 1_250},
+    "task3_round2": {"data": "data_v3", "steps": 2_000, "eval_steps": 1_000, "save_freq": 1_000},
+}
 RUNS = GROUPS["stack"]  # replaced by --group
 STEPS = 10_000
 COMMON = [
@@ -77,9 +92,15 @@ def train(run: str, start: str, ckpt: str, dataset: str) -> None:
     if (HERE / "outputs" / "train" / run).exists():
         print(f"{run}: outputs/train/{run} exists, skipping", flush=True)
         return
+    # lerobot-train creates the output folder only at its first checkpoint: also skip a run still training
+    running = subprocess.run(["pgrep", "-f", f"lerobot-train.*--output_dir=outputs/train/{run}( |$)"],
+                             capture_output=True, text=True).stdout.split()
+    if running:
+        print(f"{run}: already training (pid {', '.join(running)}), skipping", flush=True)
+        return
     env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
     env["HF_HUB_OFFLINE"] = "1"
-    print(f"{time.strftime('%H:%M')} ▶ {run}: from {start} ({ckpt}), data_v2/{dataset} ({episodes(dataset)} episodes)", flush=True)
+    print(f"{time.strftime('%H:%M')} ▶ {run}: from {start} ({ckpt}), {DATA.name}/{dataset} ({episodes(dataset)} episodes)", flush=True)
     with open(LOGS / f"{run}.log", "w") as f:
         code = subprocess.run(command(run, start, ckpt, dataset), cwd=HERE, env=env, stdout=f, stderr=subprocess.STDOUT).returncode
     print(f"{time.strftime('%H:%M')} {'✓' if code == 0 else '✗'} {run}"
@@ -101,19 +122,33 @@ def main() -> None:
     ap.add_argument("--go", action="store_true")
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--group", choices=list(GROUPS), default="stack", help="which runs (default: stack)")
+    ap.add_argument("--only", action="append", default=[], metavar="RUN",
+                    help="only these runs of the group (repeatable), e.g. --only pick_box_dagger2_act")
     args = ap.parse_args()
     global RUNS
     RUNS = GROUPS[args.group]
+    if args.only:
+        unknown = set(args.only) - {r[0] for r in RUNS}
+        if unknown:
+            raise SystemExit(f"--only {sorted(unknown)}: not in group {args.group} ({[r[0] for r in RUNS]})")
+        RUNS = [r for r in RUNS if r[0] in args.only]
+    global DATA, STEPS, COMMON
+    cfg = SETTINGS.get(args.group, {})
+    DATA = HERE / cfg.get("data", "data_v2")
+    STEPS = cfg.get("steps", STEPS)
+    for key in ("eval_steps", "save_freq"):
+        if key in cfg:
+            COMMON = [a for a in COMMON if not a.startswith(f"--{key}=")] + [f"--{key}={cfg[key]}"]
     if args.status:
         return status()
     LOGS.mkdir(parents=True, exist_ok=True)
     missing = [d for *_, d in RUNS if not episodes(d)]
     for run, start, ckpt, dataset in RUNS:
-        print(f"  {run:26s} from {start}/{ckpt:6s} on data_v2/{dataset} ({episodes(dataset) or 'NOT MERGED'} episodes), {STEPS // 1000}k steps")
+        print(f"  {run:26s} from {start}/{ckpt:6s} on {DATA.name}/{dataset} ({episodes(dataset) or 'NOT MERGED'} episodes), {STEPS} steps")
     if not args.go:
         return print("PLAN only: add --go")
     if missing:
-        raise SystemExit(f"merge first: {missing} missing in data_v2/")
+        raise SystemExit(f"merge first: {missing} missing in {DATA.name}/")
     threads = [threading.Thread(target=train, args=r) for r in RUNS]
     for th in threads:
         th.start()

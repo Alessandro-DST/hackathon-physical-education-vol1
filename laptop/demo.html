@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot demo</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #181b22; --panel2: #20242d; --text: #e8eaf0; --muted: #9aa1b2;
+    --accent: #4f8cff; --stop: #e5484d; --ok: #30a46c; --warn: #f5a524; --tag: #e5484d;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #262a35; }
+  header h1 { font-size: 18px; margin: 0; flex: 1; }
+  .badge { padding: 2px 8px; border-radius: 999px; font-size: 12px; background: var(--panel2); color: var(--muted); }
+  .badge.dry { background: var(--warn); color: #111; }
+  main { display: grid; grid-template-columns: 340px 1fr 380px; gap: 16px; padding: 16px; height: calc(100vh - 58px); }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; height: auto; } }
+  section { background: var(--panel); border-radius: 12px; padding: 14px; min-height: 0; display: flex; flex-direction: column; }
+  h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .face { text-align: center; padding: 8px 0 14px; }
+  .face .emoji { font-size: 88px; line-height: 1; transition: transform .2s; }
+  .face.angry .emoji { animation: shake .4s infinite; }
+  .face.singing .emoji, .face.working .emoji { animation: bob 1.2s infinite ease-in-out; }
+  @keyframes shake { 25% { transform: translateX(-6px) rotate(-4deg); } 75% { transform: translateX(6px) rotate(4deg); } }
+  @keyframes bob { 50% { transform: translateY(-6px); } }
+  .face .mood { margin-top: 6px; font-weight: 600; }
+  .face .stage { color: var(--muted); font-size: 13px; min-height: 18px; }
+  .tasks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  button { border: 0; border-radius: 10px; padding: 12px 10px; font: inherit; font-weight: 600; cursor: pointer;
+           background: var(--panel2); color: var(--text); }
+  button:hover { filter: brightness(1.2); }
+  button:disabled { opacity: .45; cursor: default; filter: none; }
+  button.wide { grid-column: span 2; background: var(--accent); }
+  .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+  #stop { grid-column: span 2; background: var(--stop); font-size: 20px; padding: 16px; }
+  #missed { background: var(--warn); color: #111; }
+  #talk.on { background: var(--ok); }
+  form { display: flex; gap: 8px; margin-top: 12px; }
+  input { flex: 1; min-width: 0; background: var(--panel2); border: 1px solid #2c3140; color: var(--text);
+          border-radius: 10px; padding: 10px; font: inherit; }
+  .cams { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; flex: 1; align-content: start; }
+  .cam { background: #000; border-radius: 10px; overflow: hidden; position: relative; aspect-ratio: 4 / 3; }
+  .cam img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .cam span { position: absolute; left: 8px; top: 6px; font-size: 12px; background: #000a; padding: 1px 6px; border-radius: 6px; }
+  .nocam { color: var(--muted); text-align: center; padding: 40px 10px; border: 1px dashed #2c3140; border-radius: 10px; }
+  .feed { overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 6px; padding-right: 4px; }
+  .ev { padding: 7px 10px; border-radius: 10px; background: var(--panel2); max-width: 95%; }
+  .ev.say { align-self: flex-start; }
+  .ev.user { align-self: flex-end; background: #233457; }
+  .ev.sys { align-self: center; background: none; color: var(--muted); font-size: 12px; padding: 2px; }
+  .ev.angry { border: 1px solid var(--tag); }
+  .tag { display: inline-block; background: var(--tag); color: #fff; font-size: 11px; font-weight: 700;
+         padding: 0 6px; border-radius: 6px; margin-right: 4px; text-transform: uppercase; }
+  .time { color: var(--muted); font-size: 11px; margin-right: 6px; }
+  kbd { background: var(--panel2); border-radius: 4px; padding: 0 4px; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🤖 Robot demo</h1>
+  <span id="music" class="badge" hidden>♪ music</span>
+  <span id="speech" class="badge">speech: ?</span>
+  <span id="dry" class="badge dry" hidden>DRY RUN: the robot won't move</span>
+</header>
+<main>
+  <section>
+    <div id="face" class="face idle"><div class="emoji">🙂</div><div class="mood">Ready</div><div class="stage"></div></div>
+    <h2>Tasks</h2>
+    <div id="tasks" class="tasks"></div>
+    <div class="controls">
+      <button id="missed" title="The robot missed but didn't notice: it gets angry">Missed!</button>
+      <button id="talk" title="Record a spoken command (T)">🎙 Talk</button>
+      <button id="stop" title="Stop: back to HOME (Esc)">STOP <kbd>Esc</kbd></button>
+    </div>
+    <form id="say"><input id="text" placeholder="Type a command, e.g. santa, stop, describe" autocomplete="off"><button>Send</button></form>
+  </section>
+  <section>
+    <h2>Cameras</h2>
+    <div id="cams" class="cams"></div>
+  </section>
+  <section>
+    <h2>What the robot says</h2>
+    <div id="feed" class="feed"></div>
+  </section>
+</main>
+<script>
+// Task buttons: label per task id (the ids come from demo_web.py TASKS).
+const LABELS = {
+  pick_box: "📦 Box", pick_lighthouse: "🗼 Lighthouse", pick_santa: "🎅 Santa",
+  stack_1: "🧊 First cube", stack_2: "🧊 Second cube", push: "👉 Push",
+  build_tower: "🏗 Build the tower", all_objects: "🎄 All objects",
+};
+const WIDE = new Set(["build_tower", "all_objects"]);
+// The robot's face per mood (mood comes from voice.py mood()).
+const MOODS = {
+  idle: ["🙂", "Ready"], working: ["🤖", "Working"], singing: ["🎅", "Singing"],
+  angry: ["😠", "Angry!"], happy: ["😄", "Done!"], listening: ["👂", "Listening..."],
+};
+
+const $ = (id) => document.getElementById(id);
+let since = 0, busy = false, camTimer = null;
+
+async function post(path, body) {
+  try {
+    await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  } catch (e) { addSys("the demo server is not reachable"); }
+}
+
+async function loadTasks() {
+  const tasks = await (await fetch("/api/tasks")).json();
+  $("tasks").innerHTML = "";
+  for (const t of tasks) {
+    const b = document.createElement("button");
+    b.textContent = LABELS[t.id] || t.id;
+    b.dataset.task = t.id;
+    if (WIDE.has(t.id)) b.className = "wide";
+    b.onclick = () => post("/api/task", { id: t.id });
+    $("tasks").appendChild(b);
+  }
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+function fmtTime(t) { return new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
+
+function addSys(text, t) {
+  const d = document.createElement("div");
+  d.className = "ev sys";
+  d.textContent = (t ? fmtTime(t) + "  " : "") + text;
+  pushEv(d);
+}
+
+function pushEv(el) {
+  const f = $("feed"), atBottom = f.scrollHeight - f.scrollTop - f.clientHeight < 40;
+  f.appendChild(el);
+  while (f.children.length > 200) f.removeChild(f.firstChild);
+  if (atBottom) f.scrollTop = f.scrollHeight;
+}
+
+function addEvent(e) {
+  if (e.kind === "say" || e.kind === "user") {
+    const d = document.createElement("div");
+    d.className = "ev " + e.kind;
+    let html = `<span class="time">${fmtTime(e.t)}</span>` + escapeHtml(e.text);
+    if (e.kind === "say") {  // [angry], [sighs]... shown as red labels
+      if (/\[[a-z ]+\]/i.test(e.text)) d.classList.add("angry");
+      html = html.replace(/\[([a-z ]+)\]/gi, '<span class="tag">$1</span>');
+    }
+    d.innerHTML = html;
+    pushEv(d);
+  } else if (e.kind === "stage") addSys("▶ " + e.text, e.t);
+  else if (e.kind === "run") addSys("running: " + e.text, e.t);
+  else if (e.kind === "info") addSys(e.text, e.t);
+  else if (e.kind === "done") addSys("✓ done", e.t);
+  else if (e.kind === "stopped") addSys("■ stopped", e.t);
+  else if (e.kind === "failed") addSys("✗ failed (" + e.text + ")", e.t);
+}
+
+function showCams(names) {
+  const cams = $("cams");
+  const have = [...cams.querySelectorAll(".cam")].map((c) => c.dataset.cam).join(",");
+  if (have === names.join(",") && (names.length || cams.querySelector(".nocam"))) return;
+  cams.innerHTML = "";
+  if (!names.length) {
+    cams.innerHTML = `<div class="nocam">${busy ? "Waiting for the first frames from the policy..."
+      : "The cameras show up here while the robot works.<br>(The page leaves the cameras to the policy.)"}</div>`;
+    return;
+  }
+  for (const n of names) {
+    const c = document.createElement("div");
+    c.className = "cam"; c.dataset.cam = n;
+    c.innerHTML = `<img alt="${n}"><span>${n}</span>`;
+    cams.appendChild(c);
+  }
+}
+
+function refreshCams() {
+  for (const c of document.querySelectorAll(".cam")) {
+    const img = c.querySelector("img"), next = new Image();
+    next.onload = () => { img.src = next.src; };
+    next.src = `/live/${c.dataset.cam}.jpg?t=${Date.now()}`;
+  }
+}
+
+async function poll() {
+  try {
+    const s = await (await fetch(`/api/state?since=${since}`)).json();
+    busy = s.busy;
+    for (const e of s.events) { addEvent(e); since = Math.max(since, e.id); }
+    const [emoji, label] = MOODS[s.mood] || MOODS.idle;
+    $("face").className = "face " + s.mood;
+    $("face").querySelector(".emoji").textContent = emoji;
+    $("face").querySelector(".mood").textContent = label;
+    $("face").querySelector(".stage").textContent = s.stage ? "stage: " + s.stage : (s.busy ? "starting..." : "");
+    $("dry").hidden = !s.dry_run;
+    $("music").hidden = !s.music;
+    $("speech").textContent = s.speech ? "speech: ElevenLabs" : "speech: off (no API key)";
+    $("talk").disabled = !s.speech || s.listening;
+    $("talk").classList.toggle("on", s.listening);
+    for (const b of document.querySelectorAll("#tasks button")) b.disabled = s.busy;
+    showCams(s.cameras);
+  } catch (e) { /* server restarting */ }
+  setTimeout(poll, 400);
+}
+
+$("stop").onclick = () => post("/api/stop");
+$("missed").onclick = () => post("/api/missed");
+$("talk").onclick = () => post("/api/talk");
+$("say").onsubmit = (ev) => {
+  ev.preventDefault();
+  const text = $("text").value.trim();
+  if (text) post("/api/say", { text });
+  $("text").value = "";
+};
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") { ev.preventDefault(); post("/api/stop"); }
+  else if ((ev.key === "t" || ev.key === "T") && document.activeElement !== $("text")) post("/api/talk");
+});
+
+loadTasks();
+poll();
+setInterval(refreshCams, 250);
+</script>
+</body>
+</html>

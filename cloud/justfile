@@ -66,9 +66,17 @@ train name policy="act" steps="20000" *args="":
 find text *args:
     ./find_sequences.py {{ quote(text) }} {{ args }}
 
-# serve the trackio dashboard of `just train` runs on port 7860 (view it from the laptop with `just dashboard`)
-dashboard:
-    uv run trackio show --project {{ _project }}
+# serve the trackio dashboard of `just train` runs on 127.0.0.1:<port>, or reuse the one already there (view it from the laptop with `just dashboard`)
+dashboard port="7860":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # `trackio show` silently moves to the next free port when <port> is taken, so the laptop's tunnel
+    # would miss it: reuse a dashboard already on <port>, otherwise start one on exactly <port>
+    if curl -sf -m 3 "http://127.0.0.1:{{ port }}/version" | grep -q '"api_version"'; then
+        echo "Trackio dashboard already running on port {{ port }}: reusing it (Ctrl-C to stop watching)"
+        exec sleep infinity
+    fi
+    exec uv run python -c 'import sys, trackio; trackio.show(project=sys.argv[1], server_port=int(sys.argv[2]), open_browser=False)' "{{ _project }}" "{{ port }}"
 
 # Mosaico can't read MP4 videos: refuse a dataset whose images aren't stored in its parquet files
 _check-parquet dir:

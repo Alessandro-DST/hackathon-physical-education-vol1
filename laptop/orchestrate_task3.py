@@ -25,11 +25,11 @@ from orchestrate import Stage, main
 # max_seconds = about 1.5x the longest local episode (box 26.5 s, santa 34.2 s, lighthouse 53.2 s).
 # --- edit here -------------------------------------------------------------------------------
 STAGES = [
-    Stage("box", "outputs/pulled/pick_box_all_act", "pick the little box and place it in the big box", 40,
+    Stage("box", "outputs/pulled/pick_box_dagger2_act", "pick the little box and place it in the big box", 40,
           tower=None),
-    Stage("santa", "outputs/pulled/pick_santa_all_act", "pick santa claus and place it in the box", 50,
+    Stage("santa", "outputs/pulled/pick_santa_dagger2_act", "pick santa claus and place it in the box", 50,
           tower=None),
-    Stage("lighthouse", "outputs/pulled/pick_lighthouse_all_act_020000", "pick the lighthouse and place it in the box",
+    Stage("lighthouse", "outputs/pulled/pick_lighthouse_dagger2_act", "pick the lighthouse and place it in the box",
           80, tower=None),
 ]
 # -----------------------------------------------------------------------------------------------
