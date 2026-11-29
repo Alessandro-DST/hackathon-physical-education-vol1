@@ -2,6 +2,7 @@
 
     just run-all                                   # real run on the arm
     just run-all --replay pick                     # offline test: replay a recorded episode, arm not used
+    just run-all --replay stack_1_00:0,stack_2_02:0,push_02:0   # ...one recording per stage: the whole chain
     just run-all --replay pick --policy outputs/pulled/stack_all_act   # ...with one policy for every stage
     just run-all --n-action-steps 25               # re-plan every 25 steps (0.8 s) instead of every 100
     just run-all --ensemble                        # re-plan every step and blend (temporal ensembling)
@@ -16,7 +17,8 @@ HOME is the pose the arm is in when you start. Every recorded episode should sta
 Each stage:
   1. reset the policy (drop its queued actions), then run it at 30 Hz;
   2. the stage is done when the arm has left HOME and come back to it, then stayed still for SETTLE_S
-     seconds, or after the stage's time limit;
+     seconds (push: when the arm has stayed still anywhere, as its recordings don't end at HOME),
+     or after the stage's time limit;
   3. the arm is moved back to HOME exactly (a slow scripted move);
   4. the front camera checks the result (scene.py): tower of 2 after pick1, of 3 after pick2.
      By default a failed check is only reported. With --retry the stage is run again (up to RETRIES
@@ -54,18 +56,21 @@ class Stage:
     task: str  # task sentence used when recording (ACT ignores it, but keep it consistent)
     max_seconds: float  # time limit: about 1.5x the longest training episode of this stage
     tower: int | None  # tallest tower the front camera must see afterwards (None = don't check)
+    returns_home: bool = True  # the recordings end back at HOME; False: the stage ends when the arm stays still
 
 
 # --- edit here -------------------------------------------------------------------------------
 STAGES = [
     Stage("pick1", "outputs/pulled/stack_1_all_act", "pick the first cube and stack it", 60, tower=2),
     Stage("pick2", "outputs/pulled/stack_2_all_act", "pick the second cube and stack it", 60, tower=3),
-    Stage("push", "outputs/pulled/push_all_act", "push the tower forward", 40, tower=3),
+    Stage("push", "outputs/pulled/push_all_act", "push the tower forward", 40, tower=3,
+          returns_home=False),  # push recordings end with the arm forward, not at HOME
 ]
 RETRIES = 2  # extra attempts per stage when the camera check fails (only with --retry)
 LEAVE_DEG = 15.0  # a joint this far from HOME (degrees) means the arm has left HOME
 BACK_DEG = 10.0  # every joint within this of HOME means the arm is back
 SETTLE_S = 1.0  # ...and it has to stay there this long
+STILL_DEG = 1.0  # for stages that don't return home: no joint moves more than this in SETTLE_S = still
 HOME_MOVE_S = 2.0  # duration of the scripted move back to HOME
 # -----------------------------------------------------------------------------------------------
 
@@ -99,31 +104,51 @@ def real_robot():
 
 
 class ReplayRobot:
-    """Plays back one recorded episode as if it were the arm. Actions are compared, not executed."""
+    """Plays back recorded episodes as if they were the arm. Actions are compared, not executed.
+
+    One recording: every stage reads it. One per stage (--replay a:0,b:3,c:1): stage i reads recording i,
+    so the whole chain runs on realistic frames. Cameras are renamed to the first recording's names.
+    """
 
     robot_type = "so_follower"
     is_connected = True
 
-    def __init__(self, dataset: str, episode: int):
+    def __init__(self, recordings: list[tuple[str, int]]):
         import pyarrow.parquet as pq
 
-        root = HERE / "data" / dataset
-        info = json.loads((root / "meta" / "info.json").read_text())
-        self.joint_names = info["features"]["observation.state"]["names"]
-        self.action_names = info["features"]["action"]["names"]
-        self.cameras = [k.split(".")[-1] for k in info["features"] if k.startswith("observation.images.")]
-        frames = []
-        for f in sorted(glob.glob(str(root / "data" / "*" / "*.parquet"))):
-            t = pq.read_table(f, filters=[("episode_index", "=", episode)])
-            frames.extend(t.to_pylist())
-        if not frames:
-            raise SystemExit(f"episode {episode} not found in data/{dataset}")
-        self.frames = sorted(frames, key=lambda r: r["frame_index"])
-        self.i = 0
-        self.errors: list[np.ndarray] = []
+        self.recordings, self.frames_of, self.errors_of = [], [], []
+        for n, (dataset, episode) in enumerate(recordings):
+            root = HERE / "data" / dataset
+            info = json.loads((root / "meta" / "info.json").read_text())
+            cams = [k.split(".")[-1] for k in info["features"] if k.startswith("observation.images.")]
+            if n == 0:
+                self.joint_names = info["features"]["observation.state"]["names"]
+                self.action_names = info["features"]["action"]["names"]
+                self.cameras = cams
+            # this recording's camera name for each of ours (front <-> top)
+            cam_map = {c: c if c in cams else CAMERA_ALIASES.get(c) for c in self.cameras}
+            if not set(cam_map.values()) <= set(cams):
+                raise SystemExit(f"data/{dataset} has cameras {cams}, the first recording has {self.cameras}")
+            frames = []
+            for f in sorted(glob.glob(str(root / "data" / "*" / "*.parquet"))):
+                frames.extend(pq.read_table(f, filters=[("episode_index", "=", episode)]).to_pylist())
+            if not frames:
+                raise SystemExit(f"episode {episode} not found in data/{dataset}")
+            self.recordings.append((f"{dataset}:{episode}", cam_map))
+            self.frames_of.append(sorted(frames, key=lambda r: r["frame_index"]))
+            self.errors_of.append([])
+            log(f"replay {n + 1}: data/{dataset} episode {episode}, {len(self.frames_of[-1])} frames")
+        self.use_recording(0)
         self.observation_features = {n: float for n in self.joint_names} | {c: (480, 640, 3) for c in self.cameras}
         self.action_features = {n: float for n in self.action_names}
-        log(f"replaying data/{dataset} episode {episode}: {len(self.frames)} frames")
+
+    def use_recording(self, stage_index: int) -> None:
+        """Start stage `stage_index` at the beginning of its recording (the same one if there is only one)."""
+        self.cur = min(stage_index, len(self.frames_of) - 1)
+        if len(self.frames_of) > 1 or stage_index == 0:
+            self.i = 0
+        self.frames, self.errors = self.frames_of[self.cur], self.errors_of[self.cur]
+        self.cam_map = self.recordings[self.cur][1]
 
     def connect(self) -> None:
         pass
@@ -138,7 +163,7 @@ class ReplayRobot:
         r = self.frames[self.i]
         obs = {n: float(v) for n, v in zip(self.joint_names, r["observation.state"])}
         for c in self.cameras:
-            img = r[f"observation.images.{c}"]
+            img = r[f"observation.images.{self.cam_map[c]}"]
             bgr = cv2.imdecode(np.frombuffer(img["bytes"], np.uint8), cv2.IMREAD_COLOR)
             obs[c] = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         return obs
@@ -257,18 +282,27 @@ class Orchestrator:
         policy = self.policies[stage.name]
         policy.reset()
         left_home, still_since, step = False, None, 0
+        recent: list[np.ndarray] = []  # arm poses over the last SETTLE_S, for stages that end anywhere
+        self.infer_ms: list[float] = []
         while not self.stop:
             t0 = time.perf_counter()
             obs = self.robot.get_observation()
             renamed = {self.alias.get(k, k): v for k, v in obs.items()}
             frame = build_dataset_frame(self.features, self.obs_proc(renamed), prefix=OBS_STR)
+            t_inf = time.perf_counter()
             out = policy.act(frame, stage.task, self.robot.robot_type).squeeze(0).cpu().numpy()
+            self.infer_ms.append((time.perf_counter() - t_inf) * 1000)
             self.send({k: float(out[i]) for i, k in enumerate(self.action_keys)}, obs)
             step += 1
             seconds = step / FPS  # counted in control steps, so replays run faster than real time
 
             dist = np.abs(self.arm_only(self.state(obs)) - self.arm_only(self.home))
-            if dist.max() > LEAVE_DEG:
+            if not stage.returns_home:
+                recent = (recent + [self.arm_only(self.state(obs))])[-int(SETTLE_S * FPS):]
+                left_home = left_home or dist.max() > LEAVE_DEG
+                if left_home and len(recent) == int(SETTLE_S * FPS) and np.ptp(recent, axis=0).max() < STILL_DEG:
+                    return f"arm still after {seconds:.1f} s"
+            elif dist.max() > LEAVE_DEG:
                 left_home, still_since = True, None
             elif left_home and dist.max() < BACK_DEG:
                 still_since = seconds if still_since is None else still_since
@@ -309,14 +343,34 @@ class Orchestrator:
         return max((len(t) for t in stacks(cubes)), default=0) if cubes else 0
 
     # -- the whole run --
+    def warm_up(self) -> None:
+        """One prediction per policy before the arm moves: the first one on the GPU takes ~0.3 s."""
+        from lerobot.utils.constants import OBS_STR
+        from lerobot.utils.feature_utils import build_dataset_frame
+
+        obs = self.robot.get_observation()
+        frame = build_dataset_frame(self.features, self.obs_proc({self.alias.get(k, k): v for k, v in obs.items()}),
+                                    prefix=OBS_STR)
+        for name, p in self.policies.items():
+            p.act(frame, name, self.robot.robot_type)
+            p.reset()
+
     def run(self, stages: list[Stage], check_scene: bool, retry: bool = False) -> bool:
+        self.warm_up()
         self.home = self.state(self.robot.get_observation())
         log("HOME = " + ", ".join(f"{k.split('.')[0]} {v:.0f}" for k, v in zip(self.joints, self.home)))
-        for stage in stages:
+        for n, stage in enumerate(stages):
             for attempt in range(1, RETRIES + 2):
+                if hasattr(self.robot, "use_recording"):
+                    self.robot.use_recording(n)
                 log(f"▶ {stage.name} (attempt {attempt}): {stage.policy}")
                 why = self.run_stage(stage)
                 log(f"  {stage.name} ended: {why}")
+                if self.infer_ms:
+                    ms = np.array(self.infer_ms)
+                    slow = int((ms > 1000 / FPS).sum())
+                    log(f"  inference: mean {ms.mean():.1f} ms, p95 {np.percentile(ms, 95):.1f} ms, max {ms.max():.0f} ms"
+                        f" ({slow} of {len(ms)} steps over the {1000 / FPS:.0f} ms budget)")
                 if self.stop:
                     return False
                 self.go_home()
@@ -337,14 +391,18 @@ class Orchestrator:
         return True
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--replay", metavar="DATASET", help="test offline on a recorded episode of data/DATASET")
+def main(all_stages: list[Stage] | None = None, description: str | None = None) -> None:
+    """The command line. Other scripts (e.g. orchestrate_task3.py) call it with their own stages and help text."""
+    all_stages = STAGES if all_stages is None else all_stages
+    ap = argparse.ArgumentParser(description=description or __doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--replay", metavar="DATASET[:EP],...",
+                    help="test offline on recorded episodes of data/DATASET: one for all stages, or one per stage "
+                         "(e.g. stack_1_00:0,stack_2_02:1,push_02:0)")
     ap.add_argument("--episode", type=int, default=0, help="episode to replay (default 0)")
     ap.add_argument("--policy", help="use this one policy folder for every stage (e.g. while testing)")
     ap.add_argument("--stage", action="append", default=[], metavar="NAME=PATH",
                     help="use another policy folder for one stage, e.g. pick2=outputs/pulled/stack_2_pool_act")
-    ap.add_argument("--stages", default=",".join(s.name for s in STAGES),
+    ap.add_argument("--stages", default=",".join(s.name for s in all_stages),
                     help="which stages to run, in order (default: all)")
     ap.add_argument("--no-check", action="store_true", help="skip the camera check between stages")
     ap.add_argument("--retry", action="store_true", help="redo a stage when the camera check fails")
@@ -358,7 +416,7 @@ def main() -> None:
     import torch
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    by_name = {s.name: s for s in STAGES}
+    by_name = {s.name: s for s in all_stages}
     override = {}
     for item in args.stage:
         name, sep, path = item.partition("=")
@@ -368,9 +426,10 @@ def main() -> None:
     stages = []
     for name in args.stages.split(","):
         if name not in by_name:
-            raise SystemExit(f"unknown stage {name!r}; STAGES has {list(by_name)}")
+            raise SystemExit(f"unknown stage {name!r}; the stages are {list(by_name)}")
         s = by_name[name]
-        stages.append(Stage(s.name, override.get(name) or args.policy or s.policy, s.task, s.max_seconds, s.tower))
+        stages.append(Stage(s.name, override.get(name) or args.policy or s.policy, s.task, s.max_seconds, s.tower,
+                            s.returns_home))
 
     log(f"loading {len(stages)} policies on {device}...")
     policies = {s.name: StagePolicy(HERE / s.policy, device, args.n_action_steps, args.ensemble, args.amp)
@@ -381,7 +440,13 @@ def main() -> None:
             f"{c.n_action_steps} step(s)" + (f", temporal ensembling {c.temporal_ensemble_coeff}" if c.temporal_ensemble_coeff else "")
             + (", mixed precision" if args.amp else ""))
 
-    robot = ReplayRobot(args.replay, args.episode) if args.replay else real_robot()
+    if args.replay:
+        recs = [(d, int(e) if e else args.episode) for d, _, e in (x.partition(":") for x in args.replay.split(","))]
+        if len(recs) > 1 and len(recs) != len(stages):
+            raise SystemExit(f"--replay has {len(recs)} recordings for {len(stages)} stages: give one, or one per stage")
+        robot = ReplayRobot(recs)
+    else:
+        robot = real_robot()
     orch = Orchestrator(robot, policies, replay=bool(args.replay))
 
     def on_sigint(*_):
@@ -395,17 +460,19 @@ def main() -> None:
     robot.connect()
     ok = False
     try:
-        ok = orch.run(stages, check_scene=not args.no_check and not args.replay, retry=args.retry)
+        ok = orch.run(stages, check_scene=not args.no_check, retry=args.retry)  # in a replay: the recording's last frame
         if orch.stop:
             orch.go_home()
     except KeyboardInterrupt:
         log("released immediately")
     finally:
         robot.disconnect()
-    if args.replay and robot.errors:
-        err = np.mean(robot.errors, axis=0)
-        log("mean |policy action - recorded action| per joint: "
-            + ", ".join(f"{n.split('.')[0]} {e:.1f}" for n, e in zip(robot.action_names, err)))
+    if args.replay:
+        for (name, _), errors in zip(robot.recordings, robot.errors_of):
+            if errors:
+                err = np.mean(errors, axis=0)
+                log(f"{name}: mean |policy action - recorded action| per joint: "
+                    + ", ".join(f"{n.split('.')[0]} {e:.1f}" for n, e in zip(robot.action_names, err)))
     sys.exit(0 if ok else 1)
 
 

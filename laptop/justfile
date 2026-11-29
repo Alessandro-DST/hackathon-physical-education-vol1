@@ -228,6 +228,10 @@ see *args:
 run-all *args:
     uv run python orchestrate.py {{ args }}
 
+# put box -> santa -> lighthouse in the box as one motion (see orchestrate_task3.py): just run-task3 [--stages santa] [--replay a:0,b:0,c:0]
+run-task3 *args:
+    uv run python orchestrate_task3.py {{ args }}
+
 # talk to the robot through ElevenLabs, Enter to speak: just voice [--dry-run] [--mics] (see voice.py)
 voice *args:
     uv run python voice.py {{ args }}

@@ -22,6 +22,7 @@ recipes in [`justfile`](justfile). Run every command from this `laptop/` folder.
 | `just dashboard [port]` | Show the cloud machine's training dashboard at `http://localhost:7860` |
 | `just rollout <run> "<task>"` | Let a trained policy drive the follower |
 | `just run-all [--retry]` | Run pick1 → pick2 → push as one motion with the three stage policies (see section 8) |
+| `just run-task3` | Task 3: put box → santa → lighthouse in the box as one motion (see section 12) |
 | `just voice [--dry-run]` | Give spoken commands to the robot through ElevenLabs (see section 7) |
 | `just see [--quiet]` | Describe the cubes the front camera sees, spoken through ElevenLabs (see section 7) |
 
@@ -361,3 +362,35 @@ just dagger outputs/pulled/pick_box_act pick_box_dagger_00 "pick the little box 
 - Name the dataset `<task>_dagger_NN` (e.g. `pick_box_dagger_00`). The cloud merge then adds it to
   `pick_box_all`, dropping DAgger's extra `intervention` column. Upload it as any other dataset
   (`just upload-video pick_box_dagger_00` or the sync), then retrain, or fine-tune from the last checkpoint.
+
+## 12. Task 3 as one motion (`just run-task3`)
+
+Same orchestrator as `just run-all` (section 8), with three pick-and-place policies, one per object:
+
+| Stage | Policy | Task sentence | Time limit |
+|---|---|---|---|
+| `box` | `outputs/pulled/pick_box_all_act` | pick the little box and place it in the big box | 40 s |
+| `santa` | `outputs/pulled/pick_santa_all_act` | pick santa claus and place it in the box | 50 s |
+| `lighthouse` | `outputs/pulled/pick_lighthouse_all_act_020000` | pick the lighthouse and place it in the box | 80 s |
+
+```bash
+just run-task3                                    # box -> santa -> lighthouse, start with the arm at HOME
+just run-task3 --stages santa,lighthouse          # only some objects, in this order
+just run-task3 --stage lighthouse=outputs/pulled/pick_lighthouse_all_act   # another policy for one stage (repeatable)
+just run-task3 --n-action-steps 25                # or --ensemble, as in section 9
+```
+
+Each stage ends when the arm has left HOME, come back within 10° and stayed there 1 s, or at its time limit
+(about 1.5x the longest recorded episode). Then a scripted move puts the arm exactly back at HOME. There is no
+camera check. Ctrl-C works as in section 8. Policies, sentences and limits are in `STAGES` at the top of
+[`orchestrate_task3.py`](orchestrate_task3.py).
+
+**Test without the arm:** one recording per stage, in the same order as `--stages`:
+
+```bash
+just run-task3 --replay pick_box_00:0,pick_santa_00:0,pick_lighthouse_00:0 --n-action-steps 25
+just run-task3 --replay pick_santa_00:4 --stages santa     # one stage only
+```
+
+Every stage must end and the run must print `■ all stages done`, with inference well under the 33 ms budget
+and a few degrees of error per joint.
